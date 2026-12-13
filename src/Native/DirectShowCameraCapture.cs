@@ -5,6 +5,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using CatPawLock.Core;
+using IMoniker = System.Runtime.InteropServices.ComTypes.IMoniker;
+using IEnumMoniker = System.Runtime.InteropServices.ComTypes.IEnumMoniker;
+using IBindCtx = System.Runtime.InteropServices.ComTypes.IBindCtx;
 
 namespace CatPawLock.Native
 {
@@ -109,9 +112,20 @@ namespace CatPawLock.Native
                 }
 
                 IMoniker[] monikers = new IMoniker[8];
+                IntPtr fetchedPtr = Marshal.AllocHGlobal(4);
                 int fetched;
-                int hrNext = enumMoniker.Next(monikers.Length, monikers, out fetched);
-                Note(report, string.Format(" | 阶段=列出设备; hr=0x{0:X8}; 数量={1}", hrNext, fetched));
+                try
+                {
+                    Marshal.WriteInt32(fetchedPtr, 0);
+                    int hrNext = enumMoniker.Next(monikers.Length, monikers, fetchedPtr);
+                    fetched = Marshal.ReadInt32(fetchedPtr);
+                    Note(report, string.Format(" | 阶段=列出设备; hr=0x{0:X8}; 数量={1}", hrNext, fetched));
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(fetchedPtr);
+                }
+
                 if (fetched == 0)
                 {
                     Note(report, "; 结果=未发现视频输入设备");
@@ -127,19 +141,29 @@ namespace CatPawLock.Native
                         continue;
                     }
 
-                    // Standard DirectShow device binding (IMoniker.BindToObject with a NULL bind
-                    // context). Some machines' device monikers reject a null context with E_INVALIDARG
-                    // or cannot instantiate the capture filter; both are reported and degrade silently.
-                    object bound;
+                    object bound = null;
                     Guid iidBaseFilter = DsGuid.IID_IBaseFilter;
-                    int hrBind = monikers[i].BindToObject(null, null, ref iidBaseFilter, out bound);
-                    Note(report, string.Format("绑定hr=0x{0:X8}", hrBind));
+                    try
+                    {
+                        // Built-in ComTypes.IMoniker.BindToObject (void-returning; throws on failure).
+                        monikers[i].BindToObject(null, null, ref iidBaseFilter, out bound);
+                    }
+                    catch (COMException ex)
+                    {
+                        Note(report, string.Format("绑定异常hr=0x{0:X8}", ex.ErrorCode));
+                    }
+                    catch (Exception ex)
+                    {
+                        Note(report, string.Format("绑定异常={0}", ex.Message));
+                    }
+
                     IBaseFilter captureFilter = bound as IBaseFilter;
-                    if (hrBind != 0 || captureFilter == null)
+                    if (captureFilter == null)
                     {
                         Note(report, "(绑定失败)");
                         continue;
                     }
+                    Note(report, "(绑定成功)");
 
                     int hrAdd = graph.AddFilter(captureFilter, "Capture");
                     Note(report, string.Format(";AddFilter=0x{0:X8}", hrAdd));
@@ -187,41 +211,48 @@ namespace CatPawLock.Native
 
                 int hrAddG = graph.AddFilter(grabberFilter, "Grabber");
                 int hrAddN = graph.AddFilter(nullFilter, "Null");
-                report.AppendFormat(";加滤镜=0x{0:X8}/0x{1:X8}", hrAddG, hrAddN);
+                Note(report, string.Format(";加滤镜=0x{0:X8}/0x{1:X8}", hrAddG, hrAddN));
                 if (hrAddG != 0 || hrAddN != 0)
                 {
-                    report.Append("(加滤镜失败)");
+                    Note(report, "(加滤镜失败)");
                     return false;
                 }
 
                 // Accept any video subtype; the real one is read back after Connect.
                 SetWildcardVideoType(grabber);
+                Note(report, "(已设通配格式)");
                 grabber.SetBufferSamples(true);
+                Note(report, "(SetBufferSamples完成)");
                 grabber.SetOneShot(false);
+                Note(report, "(SetOneShot完成)");
 
                 IPin captureOut = FindPin(captureFilter, PinDirection.Output);
+                Note(report, "(找采集输出引脚完成)");
                 IPin grabberIn = FindPin(grabberFilter, PinDirection.Input);
+                Note(report, "(找Grabber输入引脚完成)");
                 IPin grabberOut = FindPin(grabberFilter, PinDirection.Output);
+                Note(report, "(找Grabber输出引脚完成)");
                 IPin nullIn = FindPin(nullFilter, PinDirection.Input);
+                Note(report, "(找Null输入引脚完成)");
 
-                report.AppendFormat(";引脚={0}/{1}/{2}/{3}",
-                    captureOut != null, grabberIn != null, grabberOut != null, nullIn != null);
+                Note(report, string.Format(";引脚={0}/{1}/{2}/{3}",
+                    captureOut != null, grabberIn != null, grabberOut != null, nullIn != null));
                 if (captureOut == null || grabberIn == null || grabberOut == null || nullIn == null)
                 {
-                    report.Append("(引脚缺失)");
+                    Note(report, "(引脚缺失)");
                     return false;
                 }
 
                 int hrConnect1 = graph.Connect(captureOut, grabberIn);
-                report.AppendFormat(";Connect(采集→Grabber)=0x{0:X8}", hrConnect1);
+                Note(report, string.Format(";Connect(采集→Grabber)=0x{0:X8}", hrConnect1));
                 if (hrConnect1 != 0)
                 {
-                    report.Append("(连接失败:摄像头可能不支持通配格式)");
+                    Note(report, "(连接失败:摄像头可能不支持通配格式)");
                     return false;
                 }
 
                 int hrConnect2 = graph.Connect(grabberOut, nullIn);
-                report.AppendFormat(";Connect(Grabber→Null)=0x{0:X8}", hrConnect2);
+                Note(report, string.Format(";Connect(Grabber→Null)=0x{0:X8}", hrConnect2));
                 if (hrConnect2 != 0)
                 {
                     return false;
@@ -231,16 +262,16 @@ namespace CatPawLock.Native
                 Guid subtype;
                 if (!GetConnectedInfo(grabber, out width, out height, out stride, out subtype))
                 {
-                    report.Append("(读取协商格式失败)");
+                    Note(report, "(读取协商格式失败)");
                     return false;
                 }
-                report.AppendFormat(";协商格式={0};{1}x{2}", GuidName(subtype), width, height);
+                Note(report, string.Format(";协商格式={0};{1}x{2}", GuidName(subtype), width, height));
 
                 int hrRun = control.Run();
-                report.AppendFormat(";Run=0x{0:X8}", hrRun);
-                if (hrRun != 0)
+                Note(report, string.Format(";Run=0x{0:X8}", hrRun));
+                if (hrRun < 0)
                 {
-                    report.Append("(运行失败)");
+                    Note(report, "(运行失败)");
                     return false;
                 }
 
@@ -578,52 +609,25 @@ namespace CatPawLock.Native
         [PreserveSig] int GetClassID(out Guid pClassID);
     }
 
-    [ComImport, Guid("00000109-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IPersistStream : IPersist
-    {
-        [PreserveSig] int IsDirty();
-        [PreserveSig] int Load([MarshalAs(UnmanagedType.Interface)] object pStm);
-        [PreserveSig] int Save([MarshalAs(UnmanagedType.Interface)] object pStm, [MarshalAs(UnmanagedType.Bool)] bool fClearDirty);
-        [PreserveSig] int GetSizeMax(out long pcbSize);
-    }
-
-    [ComImport, Guid("0000000F-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMoniker : IPersistStream
-    {
-        [PreserveSig]
-        int BindToObject([In, MarshalAs(UnmanagedType.Interface)] object pbc, [In, MarshalAs(UnmanagedType.Interface)] object pmkToLeft, [In] ref Guid riidResult, [MarshalAs(UnmanagedType.Interface)] out object ppvResult);
-    }
-
-    [ComImport, Guid("00000102-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IEnumMoniker
-    {
-        [PreserveSig]
-        int Next(int celt, [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] IMoniker[] rgelt, out int pceltFetched);
-        [PreserveSig] int Skip(int celt);
-        [PreserveSig] int Reset();
-        [PreserveSig] int Clone(out IEnumMoniker ppenum);
-    }
-
     [ComImport, Guid("29840822-5B84-11D0-BD3B-00A0C911CE86"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface ICreateDevEnum
     {
         [PreserveSig] int CreateClassEnumerator(ref Guid clsidDeviceClass, out IEnumMoniker ppEnumMoniker, int dwFlags);
     }
 
-    [ComImport, Guid("56A86899-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMediaFilter : IPersist
+    [ComImport, Guid("56A86895-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IBaseFilter
     {
+        // IPersist
+        [PreserveSig] int GetClassID(out Guid pClassID);
+        // IMediaFilter
         [PreserveSig] int Stop();
         [PreserveSig] int Pause();
         [PreserveSig] int Run(long tStart);
         [PreserveSig] int GetState(int dwMilliSecsTimeout, out int filtState);
         [PreserveSig] int SetSyncSource(IntPtr pClock);
         [PreserveSig] int GetSyncSource(out IntPtr pClock);
-    }
-
-    [ComImport, Guid("56A86895-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IBaseFilter : IMediaFilter
-    {
+        // IBaseFilter
         [PreserveSig] int EnumPins(out IEnumPins ppEnum);
         [PreserveSig] int FindPin([MarshalAs(UnmanagedType.LPWStr)] string Id, out IPin ppPin);
         [PreserveSig] int QueryFilterInfo(out IntPtr pInfo);
@@ -661,9 +665,10 @@ namespace CatPawLock.Native
         [PreserveSig] int NewSegment(long tStart, long tStop, double dRate);
     }
 
-    [ComImport, Guid("56A8689F-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IFilterGraph
+    [ComImport, Guid("56A868A9-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IGraphBuilder
     {
+        // IFilterGraph
         [PreserveSig] int AddFilter(IBaseFilter pFilter, [MarshalAs(UnmanagedType.LPWStr)] string pName);
         [PreserveSig] int RemoveFilter(IBaseFilter pFilter);
         [PreserveSig] int EnumFilters(out IntPtr ppEnum);
@@ -672,11 +677,7 @@ namespace CatPawLock.Native
         [PreserveSig] int Reconnect(IPin ppin);
         [PreserveSig] int Disconnect(IPin ppin);
         [PreserveSig] int SetDefaultSyncSource();
-    }
-
-    [ComImport, Guid("56A868A9-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IGraphBuilder : IFilterGraph
-    {
+        // IGraphBuilder
         [PreserveSig] int Connect(IPin ppinOut, IPin ppinIn);
         [PreserveSig] int Render(IPin ppinOut);
         [PreserveSig] int RenderFile([MarshalAs(UnmanagedType.LPWStr)] string lpcwstrFile, [MarshalAs(UnmanagedType.LPWStr)] string lpcwstrPlayList);
@@ -687,8 +688,14 @@ namespace CatPawLock.Native
     }
 
     [ComImport, Guid("56A868B1-0AD4-11CE-B03A-0020AF0BA770"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMediaControl : IDispatch
+    internal interface IMediaControl
     {
+        // IDispatch
+        [PreserveSig] int GetTypeInfoCount(out int pctinfo);
+        [PreserveSig] int GetTypeInfo(int iTInfo, int lcid, out IntPtr ppTInfo);
+        [PreserveSig] int GetIDsOfNames(ref Guid riid, IntPtr rgszNames, int cNames, int lcid, IntPtr rgDispId);
+        [PreserveSig] int Invoke(int dispIdMember, ref Guid riid, int lcid, short wFlags, IntPtr pDispParams, IntPtr pVarResult, IntPtr pExcepInfo, IntPtr puArgErr);
+        // IMediaControl
         [PreserveSig] int Run();
         [PreserveSig] int Pause();
         [PreserveSig] int Stop();
