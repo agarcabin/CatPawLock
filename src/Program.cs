@@ -31,6 +31,12 @@ namespace CatPawLock
         [STAThread]
         public static int Main(string[] args)
         {
+            string photoTestPath = ParsePhotoTestArg(args);
+            if (!string.IsNullOrEmpty(photoTestPath))
+            {
+                return RunPhotoTest(photoTestPath);
+            }
+
             string screenshotDir = ParseScreenshotDemoArg(args);
             if (!string.IsNullOrEmpty(screenshotDir))
             {
@@ -315,6 +321,57 @@ namespace CatPawLock
                 }
             }
             return null;
+        }
+
+        private static string ParsePhotoTestArg(string[] args)
+        {
+            if (args == null) return null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--photo-test", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    return args[i + 1];
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Scriptable camera diagnostic: tries to capture one JPEG to <paramref name="outputPath"/>
+        /// and writes a stage-by-stage report to "&lt;outputPath&gt;.report.txt". Never registers
+        /// hooks or opens a window. Exit 0 = captured, 2 = failed.
+        /// </summary>
+        private static int RunPhotoTest(string outputPath)
+        {
+            DirectShowCameraCapture capture = new DirectShowCameraCapture();
+            capture.ReportPath = outputPath + ".report.txt";
+            bool ok = capture.TryCapture(outputPath, 5000);
+
+            string report = "result=" + (ok ? "success" : "fail") + Environment.NewLine
+                + "path=" + outputPath + Environment.NewLine
+                + "diagnostic=" + capture.LastError + Environment.NewLine;
+
+            if (ok && File.Exists(outputPath))
+            {
+                try
+                {
+                    FileInfo fi = new FileInfo(outputPath);
+                    report += "size=" + fi.Length + Environment.NewLine;
+                }
+                catch
+                {
+                }
+            }
+
+            try
+            {
+                File.WriteAllText(outputPath + ".report.txt", report, Encoding.UTF8);
+            }
+            catch
+            {
+            }
+
+            return ok ? 0 : 2;
         }
 
         private static int RunScreenshotDemo(string outputDir)

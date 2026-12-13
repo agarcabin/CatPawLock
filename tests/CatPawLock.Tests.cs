@@ -79,6 +79,25 @@ namespace CatPawLock.Tests
             }
         }
 
+        /// <summary>
+        /// Returns a writable temp directory base. Prefers the TEMP environment variable over
+        /// Path.GetTempPath() because GetTempPath() favors TMP, and some sandboxes only redirect
+        /// TEMP (leaving TMP pointing at a non-writable location).
+        /// </summary>
+        private static string TestTempRoot()
+        {
+            string temp = Environment.GetEnvironmentVariable("TEMP");
+            if (string.IsNullOrWhiteSpace(temp))
+            {
+                temp = Environment.GetEnvironmentVariable("TMP");
+            }
+            if (string.IsNullOrWhiteSpace(temp))
+            {
+                temp = Path.GetTempPath();
+            }
+            return temp;
+        }
+
         private static void TestKeyboardLayoutDistances()
         {
             AssertTrue(KeyboardLayout.ArePhysicallyAdjacent('A', 'S', CatPawDetector.AdjacentDistanceThreshold), "A and S should be adjacent");
@@ -419,7 +438,7 @@ namespace CatPawLock.Tests
             DateTime day1 = new DateTime(2026, 12, 12);
             DateTime day2 = new DateTime(2026, 12, 13);
 
-            string tempPath = Path.Combine(Path.GetTempPath(), "CatPawLock_Test_" + Guid.NewGuid().ToString("N") + ".json");
+            string tempPath = Path.Combine(TestTempRoot(), "CatPawLock_Test_" + Guid.NewGuid().ToString("N") + ".json");
             try
             {
                 AppSettings s = new AppSettings();
@@ -428,7 +447,7 @@ namespace CatPawLock.Tests
                 s.IncrementBlockedCount(day1);
                 s.IncrementBlockedCount(day1);
                 AssertEqual(2, s.TodayBlockedCount, "Same-day increment");
-                AssertTrue(s.Save(tempPath), "Save settings to disk");
+                AssertTrue(s.Save(tempPath), "Save settings to disk (LastSaveError=" + s.LastSaveError + ")");
 
                 AppSettings loadedSameDay = AppSettings.Load(tempPath, day1);
                 AssertEqual(2, loadedSameDay.TodayBlockedCount, "Reload same day keeps count");
@@ -565,7 +584,7 @@ namespace CatPawLock.Tests
 
         private static void TestLogServiceWriteRolloverAndPrivacy()
         {
-            string dir = Path.Combine(Path.GetTempPath(), "CatPawLock_LogTest_" + Guid.NewGuid().ToString("N"));
+            string dir = Path.Combine(TestTempRoot(), "CatPawLock_LogTest_" + Guid.NewGuid().ToString("N"));
             try
             {
                 LogService log = new LogService(dir, 7, 2 * 1024 * 1024);
@@ -575,7 +594,7 @@ namespace CatPawLock.Tests
                 log.WriteAt(now, "解锁", LogFormat.Unlock("短口令", "自动检测-多键并发", 5.4));
 
                 string todayFile = Path.Combine(dir, "CatPawLock-2026-12-13.log");
-                AssertTrue(File.Exists(todayFile), "today's log file exists");
+                AssertTrue(File.Exists(todayFile), "today's log file exists (LastError=" + log.LastError + ")");
 
                 string content = File.ReadAllText(todayFile);
                 AssertTrue(content.Contains("2026-12-13T10:30:00.123"), "ISO timestamp written");
@@ -622,10 +641,14 @@ namespace CatPawLock.Tests
         {
             AssertFalse(new AppSettings().PhotoOnLock, "camera evidence default off");
 
-            string dir = Path.Combine(Path.GetTempPath(), "CatPawLock_PhotoTest_" + Guid.NewGuid().ToString("N"));
+            string dir = Path.Combine(TestTempRoot(), "CatPawLock_PhotoTest_" + Guid.NewGuid().ToString("N"));
             string logDir = dir + "_logs";
             try
             {
+                // Pre-create the photo dir so the failure-path assertion is about "no file",
+                // not about whether the directory exists (the service also ensures it lazily).
+                Directory.CreateDirectory(dir);
+
                 LogService logger = new LogService(logDir, 7, 2 * 1024 * 1024);
 
                 // Failure degrade: no camera / timeout -> no file, returns false.

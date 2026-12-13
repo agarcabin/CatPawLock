@@ -23,6 +23,18 @@ namespace CatPawLock.Core
         public int TodayBlockedCount { get; set; }
         public string LastBlockedDate { get; set; }
 
+        [NonSerialized]
+        private string _lastSaveError;
+
+        /// <summary>
+        /// Most recent Save failure message (empty when the last save succeeded). Not serialized.
+        /// </summary>
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public string LastSaveError
+        {
+            get { return _lastSaveError ?? string.Empty; }
+        }
+
         public const int HoldKeySecondsMin = 1;
         public const int HoldKeySecondsMax = 10;
         public const int HoldKeySecondsDefault = 4;
@@ -195,10 +207,12 @@ namespace CatPawLock.Core
                     File.Delete(path);
                 }
                 File.Move(tempPath, path);
+                _lastSaveError = null;
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                _lastSaveError = ex.Message;
                 return false;
             }
         }

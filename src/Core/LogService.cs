@@ -32,6 +32,7 @@ namespace CatPawLock.Core
         private readonly int _retentionDays;
         private readonly long _maxFileBytes;
         private readonly object _sync = new object();
+        private string _lastError;
 
         public LogService(string directory, int retentionDays, long maxFileBytes)
         {
@@ -64,6 +65,15 @@ namespace CatPawLock.Core
         public string DirectoryPath
         {
             get { return _directory; }
+        }
+
+        /// <summary>
+        /// The most recent failure message, if the last write was swallowed (empty when it succeeded).
+        /// Exposed so tests and diagnostics can report the real cause instead of a silent no-op.
+        /// </summary>
+        public string LastError
+        {
+            get { lock (_sync) { return _lastError ?? string.Empty; } }
         }
 
         public void WriteStartup(string message)
@@ -120,10 +130,13 @@ namespace CatPawLock.Core
                     RotateIfNeeded(filePath);
                     File.AppendAllText(filePath, line + Environment.NewLine, Encoding.UTF8);
                     CleanupOldFiles(now);
+                    _lastError = null;
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Logging must never take the app down (disk full, permission denied, etc.).
+                    // Logging must never take the app down (disk full, permission denied, etc.),
+                    // but keep the reason for diagnostics.
+                    _lastError = ex.Message;
                 }
             }
         }
