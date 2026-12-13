@@ -51,7 +51,7 @@ namespace CatPawLock.Core
                     return new SensitivityProfile(
                         SensitivityLevel.Gentle,
                         "轻柔",
-                        "相邻同时 ≥4 键 · 任意 ≥5 键 · 0.2s 内相邻乱击 ≥5 键时自动锁住（少误触）",
+                        "相邻≥4键 · 任意≥5键 · 0.2s内乱击≥5键时锁住",
                         4,
                         5,
                         false,
@@ -63,7 +63,7 @@ namespace CatPawLock.Core
                     return new SensitivityProfile(
                         SensitivityLevel.Sensitive,
                         "灵敏",
-                        "相邻同时 ≥3 键 · 紧凑 ≥3 键 · 0.32s 内相邻乱击 ≥3 键时立刻锁住",
+                        "相邻≥3键 · 紧凑≥3键 · 0.32s内乱击≥3键时锁住",
                         3,
                         3,
                         true,
@@ -76,7 +76,7 @@ namespace CatPawLock.Core
                     return new SensitivityProfile(
                         SensitivityLevel.Standard,
                         "标准",
-                        "相邻同时 ≥3 键 · 任意 ≥4 键 · 0.25s 内相邻乱击 ≥4 键时自动锁住",
+                        "相邻≥3键 · 任意≥4键 · 0.25s内乱击≥4键时锁住",
                         3,
                         4,
                         false,

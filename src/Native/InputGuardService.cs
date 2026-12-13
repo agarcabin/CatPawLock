@@ -15,6 +15,16 @@ namespace CatPawLock.Native
         ManualHotkey = 3
     }
 
+    public enum UnlockMethod
+    {
+        GlobalHotkey = 0,
+        Passphrase = 1,
+        AutoTimeout = 2,
+        TrayMenu = 3,
+        Capsule = 4,
+        MainButton = 5
+    }
+
     public sealed class GuardStateSnapshot
     {
         public bool IsLocked { get; set; }
@@ -31,10 +41,12 @@ namespace CatPawLock.Native
     public sealed class InputGuardService : IDisposable
     {
         private readonly Dispatcher _dispatcher;
-        private readonly CatPawDetector _detector;
+        private readonly DetectionEngine _engine;
         private readonly UnlockPassphraseMatcher _passphraseMatcher;
         private readonly PointerDeviceTracker _pointerTracker;
         private readonly DispatcherTimer _maintenanceTimer;
+        private readonly LogService _logger;
+        private readonly PhotoService _photoService;
 
         private readonly NativeMethods.LowLevelHookProc _keyboardProcDelegate;
         private readonly NativeMethods.LowLevelHookProc _mouseProcDelegate;
@@ -51,6 +63,8 @@ namespace CatPawLock.Native
         private bool _suppressHotkeysForRecording;
         private GuardLockSource _lockSource;
         private string _lastTriggerNote;
+        private string _lockReasonCategory;
+        private DateTime? _lockedAt;
         private DateTime? _autoUnlockAt;
 
         // Track modifiers directly from LL hook so swallowed keys while locked still support unlock hotkeys
@@ -72,11 +86,13 @@ namespace CatPawLock.Native
         public event Action<PointerDeviceSummary> PointerStatusChanged;
         public event Action TodayCountChanged;
 
-        public InputGuardService(Dispatcher dispatcher, AppSettings settings)
+        public InputGuardService(Dispatcher dispatcher, AppSettings settings, LogService logger = null, PhotoService photoService = null)
         {
             _dispatcher = dispatcher;
             _settings = settings;
-            _detector = new CatPawDetector(settings.Sensitivity);
+            _logger = logger;
+            _photoService = photoService;
+            _engine = new DetectionEngine(settings);
             _passphraseMatcher = new UnlockPassphraseMatcher(settings.UnlockPassphrase);
             _pointerTracker = new PointerDeviceTracker();
             _pointerTracker.StatusChanged += OnPointerTrackerStatusChanged;
@@ -84,6 +100,7 @@ namespace CatPawLock.Native
             _lockHotkey = settings.GetLockHotkeySpec();
             _unlockHotkey = settings.GetUnlockHotkeySpec();
             _lastTriggerNote = string.Empty;
+            _lockReasonCategory = string.Empty;
 
             _keyboardProcDelegate = KeyboardHookCallback;
             _mouseProcDelegate = MouseHookCallback;
@@ -148,7 +165,7 @@ namespace CatPawLock.Native
         public void ApplySettings(AppSettings settings)
         {
             _settings = settings;
-            _detector.Sensitivity = settings.Sensitivity;
+            _engine.ApplySettings(settings);
             _passphraseMatcher.SetPassphrase(settings.UnlockPassphrase);
             _lockHotkey = settings.GetLockHotkeySpec();
             _unlockHotkey = settings.GetUnlockHotkeySpec();
@@ -168,11 +185,26 @@ namespace CatPawLock.Native
                 return;
             }
             _isPaused = paused;
-            _detector.Reset();
+            _engine.Paused = paused;
             EmitStateChanged();
         }
 
         public void Lock(GuardLockSource source, string triggerNote, int triggerVk)
+        {
+            LockInternal(source, PawTriggerReason.None, triggerNote, triggerVk);
+        }
+
+        public void Lock(GuardLockSource source, PawTriggerReason reason, string triggerNote, int triggerVk)
+        {
+            LockInternal(source, reason, triggerNote, triggerVk);
+        }
+
+        public void Lock(GuardLockSource source, string triggerNote)
+        {
+            LockInternal(source, PawTriggerReason.None, triggerNote, 0);
+        }
+
+        private void LockInternal(GuardLockSource source, PawTriggerReason reason, string triggerNote, int triggerVk)
         {
             if (_isLocked)
             {
@@ -182,7 +214,9 @@ namespace CatPawLock.Native
             _isLocked = true;
             _lockSource = source;
             _lastTriggerNote = triggerNote ?? string.Empty;
-            _detector.Reset();
+            _lockReasonCategory = FormatLockReasonCategory(source, reason);
+            _lockedAt = DateTime.Now;
+            _engine.Reset();
             _passphraseMatcher.Reset();
             _lockedDownKeys.Clear();
             if (triggerVk > 0)
@@ -197,15 +231,13 @@ namespace CatPawLock.Native
                 NotifyTodayCountChangedAsync();
             }
 
+            LogLock();
+            KickOffPhotoCapture();
+
             EmitStateChanged();
         }
 
-        public void Lock(GuardLockSource source, string triggerNote)
-        {
-            Lock(source, triggerNote, 0);
-        }
-
-        public void Unlock(string reasonNote)
+        public void Unlock(UnlockMethod method, string reasonNote)
         {
             if (!_isLocked)
             {
@@ -216,10 +248,12 @@ namespace CatPawLock.Native
             _lockSource = GuardLockSource.None;
             _lastTriggerNote = reasonNote ?? string.Empty;
             _autoUnlockAt = null;
-            _detector.Reset();
+            _engine.Reset();
             _passphraseMatcher.Reset();
             _lockedDownKeys.Clear();
             ResetModifierFlags();
+
+            LogUnlock(method);
 
             EmitStateChanged();
         }
@@ -267,7 +301,7 @@ namespace CatPawLock.Native
 
             if (_autoUnlockAt.HasValue && DateTime.Now >= _autoUnlockAt.Value)
             {
-                Unlock("已达到定时自动解锁时间");
+                Unlock(UnlockMethod.AutoTimeout, "已达到定时自动解锁时间");
                 return;
             }
 
@@ -341,7 +375,7 @@ namespace CatPawLock.Native
 
                     if (_unlockHotkey != null && _unlockHotkey.Matches(vk, ctrl, alt, shift, win))
                     {
-                        Unlock("快捷键已解锁");
+                        Unlock(UnlockMethod.GlobalHotkey, "快捷键已解锁");
                         return (IntPtr)1;
                     }
 
@@ -355,7 +389,7 @@ namespace CatPawLock.Native
 
                         if (unlocked)
                         {
-                            Unlock("口令已解锁");
+                            Unlock(UnlockMethod.Passphrase, "口令已解锁");
                         }
                     }
                 }
@@ -369,7 +403,7 @@ namespace CatPawLock.Native
         {
             if (isKeyUp)
             {
-                _detector.OnKeyUp(vk, nowMs);
+                _engine.OnKeyUp(vk, nowMs);
                 return false;
             }
 
@@ -388,13 +422,13 @@ namespace CatPawLock.Native
                 }
             }
 
-            // Auto cat paw detection
-            if (_settings.AutoDetectEnabled && !_isPaused && !_suppressHotkeysForRecording)
+            // Auto cat paw + hold-key detection (shared trigger path & counter)
+            if (!_suppressHotkeysForRecording)
             {
-                PawDetectionResult result = _detector.OnKeyDown(vk, nowMs);
-                if (result.Triggered)
+                DetectionDecision decision = _engine.OnKeyDown(vk, nowMs);
+                if (decision.Triggered)
                 {
-                    Lock(GuardLockSource.AutoCatPaw, result.Summary, vk);
+                    Lock(GuardLockSource.AutoCatPaw, decision.Reason, decision.Summary, decision.TriggerVk);
                     return true;
                 }
             }
@@ -510,6 +544,68 @@ namespace CatPawLock.Native
             Action handler = TodayCountChanged;
             if (handler == null) return;
             _dispatcher.BeginInvoke(new Action(delegate { handler(); }));
+        }
+
+        private void LogLock()
+        {
+            if (_logger == null) return;
+            _logger.WriteLock(LogFormat.Lock(_lockReasonCategory, _lastTriggerNote));
+        }
+
+        private void LogUnlock(UnlockMethod method)
+        {
+            if (_logger == null) return;
+            double seconds = _lockedAt.HasValue ? (DateTime.Now - _lockedAt.Value).TotalSeconds : 0.0;
+            _logger.WriteUnlock(LogFormat.Unlock(
+                FormatUnlockMethod(method),
+                string.IsNullOrEmpty(_lockReasonCategory) ? "未知" : _lockReasonCategory,
+                seconds));
+        }
+
+        private void KickOffPhotoCapture()
+        {
+            if (_photoService == null || !_settings.PhotoOnLock)
+            {
+                return;
+            }
+
+            // Background thread: never blocks the lock animation / UI, and the capture
+            // enforces its own ~3 s timeout before releasing the camera.
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                _photoService.TryCaptureLockPhoto();
+            });
+        }
+
+        private static string FormatLockReasonCategory(GuardLockSource source, PawTriggerReason reason)
+        {
+            switch (source)
+            {
+                case GuardLockSource.AutoCatPaw:
+                    return reason == PawTriggerReason.HoldTimeout
+                        ? "自动检测-按住超时"
+                        : "自动检测-多键并发";
+                case GuardLockSource.ManualHotkey:
+                    return "手动锁定（全局快捷键）";
+                case GuardLockSource.ManualButtonOrTray:
+                    return "手动锁定（按钮/托盘）";
+                default:
+                    return "手动锁定";
+            }
+        }
+
+        private static string FormatUnlockMethod(UnlockMethod method)
+        {
+            switch (method)
+            {
+                case UnlockMethod.GlobalHotkey: return "全局快捷键";
+                case UnlockMethod.Passphrase: return "短口令";
+                case UnlockMethod.AutoTimeout: return "超时自动解锁";
+                case UnlockMethod.TrayMenu: return "托盘菜单";
+                case UnlockMethod.Capsule: return "胶囊按钮";
+                case UnlockMethod.MainButton: return "主界面按钮";
+                default: return "未知";
+            }
         }
 
         private void UnhookAll()

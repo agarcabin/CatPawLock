@@ -21,6 +21,8 @@ namespace CatPawLock
 
         private Mutex _instanceMutex;
         private AppSettings _settings;
+        private LogService _logger;
+        private PhotoService _photoService;
         private InputGuardService _guard;
         private MainWindow _mainWindow;
         private LockOverlayWindow _overlayWindow;
@@ -73,7 +75,12 @@ namespace CatPawLock
             _settings = AppSettings.Load(AppSettings.DefaultSettingsPath, DateTime.Today);
             _settings.LaunchAtStartup = StartupManager.IsEnabled();
 
-            _guard = new InputGuardService(Dispatcher, _settings);
+            _logger = LogService.CreateDefault();
+            _logger.WriteStartup(string.Format("程序启动 v{0}（配置={1}）", AppInfo.Version, AppSettings.DefaultSettingsPath));
+
+            _photoService = new PhotoService(new DirectShowCameraCapture(), PhotoService.DefaultDirectory, _logger);
+
+            _guard = new InputGuardService(Dispatcher, _settings, _logger, _photoService);
             _mainWindow = new MainWindow(_settings, false, WakeMessageId);
             _overlayWindow = new LockOverlayWindow();
             _tray = new TrayIconManager();
@@ -94,8 +101,12 @@ namespace CatPawLock
 
         private void WireEvents()
         {
-            _mainWindow.LockOrUnlockRequested += ToggleLockState;
+            _mainWindow.LockOrUnlockRequested += delegate
+            {
+                ToggleLockState(UnlockMethod.MainButton);
+            };
             _mainWindow.TogglePauseRequested += TogglePauseState;
+            _mainWindow.ClearPhotosRequested += ClearPhotos;
             _mainWindow.HotkeyRecordingChanged += delegate(bool recording)
             {
                 _guard.SuppressHotkeysForRecording = recording;
@@ -114,14 +125,17 @@ namespace CatPawLock
 
             _overlayWindow.UnlockRequested += delegate
             {
-                _guard.Unlock("点击胶囊已解锁");
+                _guard.Unlock(UnlockMethod.Capsule, "点击胶囊已解锁");
             };
 
             _tray.OpenMainRequested += delegate
             {
                 _mainWindow.ShowAndActivate();
             };
-            _tray.LockOrUnlockRequested += ToggleLockState;
+            _tray.LockOrUnlockRequested += delegate
+            {
+                ToggleLockState(UnlockMethod.TrayMenu);
+            };
             _tray.ToggleAutoDetectRequested += delegate
             {
                 _settings.AutoDetectEnabled = !_settings.AutoDetectEnabled;
@@ -164,15 +178,28 @@ namespace CatPawLock
             };
         }
 
-        private void ToggleLockState()
+        private void ToggleLockState(UnlockMethod unlockMethod)
         {
             if (_guard.IsLocked)
             {
-                _guard.Unlock("手动已解锁");
+                _guard.Unlock(unlockMethod, "手动已解锁");
             }
             else
             {
                 _guard.Lock(GuardLockSource.ManualButtonOrTray, "已手动锁住键盘");
+            }
+        }
+
+        private void ClearPhotos()
+        {
+            if (_photoService == null)
+            {
+                return;
+            }
+            int removed = _photoService.ClearAll();
+            if (_logger != null)
+            {
+                _logger.WriteInfo(string.Format("已清空证据照片目录（删除 {0} 张）", removed));
             }
         }
 
@@ -358,6 +385,24 @@ namespace CatPawLock
                         deviceSummary.HasTouchpad, deviceSummary.HasExternalMouse, deviceSummary.StatusText));
 
                     SaveVisualPng(overlay, Path.Combine(outputDir, "lock-overlay.png"), 192.0, Color.FromRgb(0xF3, 0xEC, 0xE2));
+
+                    // Recent-log viewer preview (sample lines; no private data)
+                    LogViewerWindow logViewer = new LogViewerWindow(null);
+                    logViewer.Left = -2000;
+                    logViewer.Top = 60;
+                    logViewer.SetDemoLines(new string[]
+                    {
+                        "2026-12-13T09:12:01.204 [启动] 程序启动 v1.0.1（配置=C:\\Users\\...\\settings.json）",
+                        "2026-12-13T09:14:33.981 [锁定] 锁定原因=自动检测-多键并发; 详情=检测到 3 个相邻按键同时被压下",
+                        "2026-12-13T09:14:39.402 [解锁] 解锁方式=短口令; 锁定原因=自动检测-多键并发; 持续=5.4秒",
+                        "2026-12-13T10:02:15.110 [锁定] 锁定原因=自动检测-按住超时; 详情=检测到按键持续按住超过 4 秒",
+                        "2026-12-13T10:02:20.887 [解锁] 解锁方式=超时自动解锁; 锁定原因=自动检测-按住超时; 持续=5.8秒",
+                        "2026-12-13T11:40:02.556 [拍照] 已保存证据照片 CatPawLock-20261213-114002-556.jpg"
+                    });
+                    logViewer.Show();
+                    FlushDispatcher();
+                    SaveVisualPng(logViewer, Path.Combine(outputDir, "log-viewer.png"), 192.0, Color.FromRgb(0xF3, 0xEC, 0xE2));
+                    logViewer.Close();
 
                     overlay.Close();
                     mainWin.AllowRealClose();

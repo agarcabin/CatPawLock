@@ -9,6 +9,9 @@ namespace CatPawLock.Core
     {
         public bool AutoDetectEnabled { get; set; }
         public SensitivityLevel Sensitivity { get; set; }
+        public bool HoldKeyEnabled { get; set; }
+        public int HoldKeySeconds { get; set; }
+        public bool PhotoOnLock { get; set; }
         public bool LockTouchpad { get; set; }
         public bool LockMouse { get; set; }
         public string UnlockPassphrase { get; set; }
@@ -20,10 +23,17 @@ namespace CatPawLock.Core
         public int TodayBlockedCount { get; set; }
         public string LastBlockedDate { get; set; }
 
+        public const int HoldKeySecondsMin = 1;
+        public const int HoldKeySecondsMax = 10;
+        public const int HoldKeySecondsDefault = 4;
+
         public AppSettings()
         {
             AutoDetectEnabled = true;
             Sensitivity = SensitivityLevel.Standard;
+            HoldKeyEnabled = true;
+            HoldKeySeconds = HoldKeySecondsDefault;
+            PhotoOnLock = false;
             LockTouchpad = true;
             LockMouse = false;
             UnlockPassphrase = UnlockPassphraseMatcher.DefaultPassphrase;
@@ -73,6 +83,11 @@ namespace CatPawLock.Core
             if (AutoUnlockMinutes != 0 && AutoUnlockMinutes != 5 && AutoUnlockMinutes != 15 && AutoUnlockMinutes != 30)
             {
                 AutoUnlockMinutes = 0;
+            }
+
+            if (HoldKeySeconds < HoldKeySecondsMin || HoldKeySeconds > HoldKeySecondsMax)
+            {
+                HoldKeySeconds = HoldKeySecondsDefault;
             }
 
             string todayStr = today.ToString("yyyy-MM-dd");
@@ -193,6 +208,9 @@ namespace CatPawLock.Core
             AppSettings copy = new AppSettings();
             copy.AutoDetectEnabled = AutoDetectEnabled;
             copy.Sensitivity = Sensitivity;
+            copy.HoldKeyEnabled = HoldKeyEnabled;
+            copy.HoldKeySeconds = HoldKeySeconds;
+            copy.PhotoOnLock = PhotoOnLock;
             copy.LockTouchpad = LockTouchpad;
             copy.LockMouse = LockMouse;
             copy.UnlockPassphrase = UnlockPassphrase;

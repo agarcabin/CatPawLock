@@ -8,7 +8,8 @@ namespace CatPawLock.Core
         None = 0,
         AdjacentSimultaneousCluster = 1,
         TotalSimultaneousKeys = 2,
-        AdjacentBurstStomp = 3
+        AdjacentBurstStomp = 3,
+        HoldTimeout = 4
     }
 
     public sealed class PawDetectionResult

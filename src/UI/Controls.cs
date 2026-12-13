@@ -237,7 +237,7 @@ namespace CatPawLock.UI
         {
             _hotkey = initialHotkey ?? HotkeySpec.DefaultLock();
 
-            Height = 29;
+            Height = 26;
             CornerRadius = new CornerRadius(8.5);
             Background = Theme.WindowBg;
             BorderBrush = Theme.BorderBrush;
@@ -444,6 +444,131 @@ namespace CatPawLock.UI
             _label.Text = text;
             _label.Foreground = foreground;
             Background = IsMouseOver ? _hoverBrush : _normalBrush;
+        }
+    }
+
+    /// <summary>
+    /// Compact warm-styled integer stepper (− / value / +) with clamping, used for the
+    /// hold-key timeout seconds input.
+    /// </summary>
+    internal sealed class WarmStepper : Border
+    {
+        private readonly TextBlock _valueText;
+        private readonly int _min;
+        private readonly int _max;
+        private int _value;
+
+        public event Action<int> ValueChanged;
+
+        public WarmStepper(int min, int max, int initialValue)
+        {
+            _min = min;
+            _max = max;
+            _value = Clamp(initialValue);
+
+            Height = 26;
+            CornerRadius = new CornerRadius(8);
+            Background = Theme.WindowBg;
+            BorderBrush = Theme.BorderBrush;
+            BorderThickness = new Thickness(1);
+            Padding = new Thickness(3);
+            SnapsToDevicePixels = true;
+            HorizontalAlignment = HorizontalAlignment.Right;
+
+            StackPanel row = new StackPanel();
+            row.Orientation = Orientation.Horizontal;
+            row.VerticalAlignment = VerticalAlignment.Center;
+
+            Border minus = BuildStepButton("−");
+            minus.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                SetValue(_value - 1, true);
+            };
+            row.Children.Add(minus);
+
+            _valueText = new TextBlock();
+            _valueText.FontFamily = Theme.MainFont;
+            _valueText.FontSize = 12;
+            _valueText.FontWeight = FontWeights.SemiBold;
+            _valueText.Foreground = Theme.TextPrimary;
+            _valueText.VerticalAlignment = VerticalAlignment.Center;
+            _valueText.HorizontalAlignment = HorizontalAlignment.Center;
+            _valueText.MinWidth = 22;
+            _valueText.TextAlignment = TextAlignment.Center;
+            _valueText.Text = _value.ToString();
+            row.Children.Add(_valueText);
+
+            Border plus = BuildStepButton("+");
+            plus.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                SetValue(_value + 1, true);
+            };
+            row.Children.Add(plus);
+
+            Child = row;
+        }
+
+        public int Value
+        {
+            get { return _value; }
+            set { SetValue(value, false); }
+        }
+
+        public TextBlock ValueText
+        {
+            get { return _valueText; }
+        }
+
+        private Border BuildStepButton(string glyph)
+        {
+            Border btn = new Border();
+            btn.Width = 22;
+            btn.Height = 18;
+            btn.CornerRadius = new CornerRadius(6);
+            btn.Background = Theme.SubtleFill;
+            btn.Cursor = Cursors.Hand;
+
+            TextBlock txt = new TextBlock();
+            txt.Text = glyph;
+            txt.FontFamily = Theme.MainFont;
+            txt.FontSize = 13;
+            txt.Foreground = Theme.TextSecondary;
+            txt.HorizontalAlignment = HorizontalAlignment.Center;
+            txt.VerticalAlignment = VerticalAlignment.Center;
+            btn.Child = txt;
+
+            btn.MouseEnter += delegate { btn.Background = Theme.AccentSoft; };
+            btn.MouseLeave += delegate { btn.Background = Theme.SubtleFill; };
+            return btn;
+        }
+
+        private void SetValue(int value, bool raiseEvent)
+        {
+            int clamped = Clamp(value);
+            if (clamped == _value)
+            {
+                return;
+            }
+            _value = clamped;
+            _valueText.Text = _value.ToString();
+
+            if (raiseEvent)
+            {
+                Action<int> handler = ValueChanged;
+                if (handler != null)
+                {
+                    handler(_value);
+                }
+            }
+        }
+
+        private int Clamp(int value)
+        {
+            if (value < _min) return _min;
+            if (value > _max) return _max;
+            return value;
         }
     }
 }

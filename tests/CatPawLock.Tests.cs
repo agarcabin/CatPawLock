@@ -34,6 +34,12 @@ namespace CatPawLock.Tests
             RunTest("HotkeySpec_ParseFormatAndMatch", TestHotkeySpecParseFormatAndMatch);
             RunTest("AppSettings_JsonRoundtripAndFaultTolerance", TestAppSettingsRoundtripAndFaultTolerance);
             RunTest("AppSettings_DailyCounterRolloverAndDiskPersistence", TestAppSettingsDailyRolloverAndPersistence);
+            RunTest("AppSettings_NewFieldsRoundtripAndCompat", TestAppSettingsNewFieldsRoundtripAndCompat);
+            RunTest("Detection_HoldTimeoutThresholdBoundary", TestHoldTimeoutThresholdBoundary);
+            RunTest("Detection_HoldTimeoutMultiKeyAndLatch", TestHoldTimeoutMultiKeyAndLatch);
+            RunTest("Detection_HoldTimeoutPausedState", TestHoldTimeoutPausedState);
+            RunTest("LogService_WriteRolloverAndPrivacy", TestLogServiceWriteRolloverAndPrivacy);
+            RunTest("PhotoService_DefaultOffAndFailureDegrade", TestPhotoServiceDefaultOffAndFailureDegrade);
 
             Console.WriteLine();
             Console.WriteLine(string.Format("Total: {0} passed, {1} failed", _passed, _failed));
@@ -434,6 +440,222 @@ namespace CatPawLock.Tests
             finally
             {
                 if (File.Exists(tempPath)) File.Delete(tempPath);
+            }
+        }
+
+        private sealed class FakeCapture : ICameraCapture
+        {
+            public bool Result;
+            public string LastPath;
+
+            public bool TryCapture(string outputFilePath, int timeoutMs)
+            {
+                LastPath = outputFilePath;
+                if (Result)
+                {
+                    File.WriteAllBytes(outputFilePath, new byte[] { 0xFF, 0xD8, 0xFF, 0xD9 });
+                }
+                return Result;
+            }
+        }
+
+        private static void TestAppSettingsNewFieldsRoundtripAndCompat()
+        {
+            DateTime today = new DateTime(2026, 12, 13);
+
+            AppSettings s = new AppSettings();
+            s.HoldKeyEnabled = false;
+            s.HoldKeySeconds = 7;
+            s.PhotoOnLock = true;
+            s.Normalize(today);
+
+            string json = s.ToJson();
+            AppSettings loaded = AppSettings.FromJson(json, today);
+            AssertEqual(false, loaded.HoldKeyEnabled, "HoldKeyEnabled roundtrip");
+            AssertEqual(7, loaded.HoldKeySeconds, "HoldKeySeconds roundtrip");
+            AssertEqual(true, loaded.PhotoOnLock, "PhotoOnLock roundtrip");
+
+            // Old config missing the new fields falls back to defaults.
+            AppSettings old = AppSettings.FromJson("{\"UnlockPassphrase\":\"cat\",\"AutoUnlockMinutes\":5}", today);
+            AssertEqual(true, old.HoldKeyEnabled, "old config -> hold enabled default");
+            AssertEqual(AppSettings.HoldKeySecondsDefault, old.HoldKeySeconds, "old config -> 4s default");
+            AssertEqual(false, old.PhotoOnLock, "old config -> photo off default");
+
+            // Out-of-range seconds are normalized to default.
+            AssertEqual(4, AppSettings.FromJson("{\"HoldKeySeconds\":99}", today).HoldKeySeconds, "99 -> 4");
+            AssertEqual(4, AppSettings.FromJson("{\"HoldKeySeconds\":0}", today).HoldKeySeconds, "0 -> 4");
+            AssertEqual(1, AppSettings.FromJson("{\"HoldKeySeconds\":1}", today).HoldKeySeconds, "1 kept");
+            AssertEqual(10, AppSettings.FromJson("{\"HoldKeySeconds\":10}", today).HoldKeySeconds, "10 kept");
+        }
+
+        private static void TestHoldTimeoutThresholdBoundary()
+        {
+            DateTime today = new DateTime(2026, 12, 13);
+            AppSettings s = new AppSettings();
+            s.HoldKeyEnabled = true;
+            s.HoldKeySeconds = 4;
+            s.Normalize(today);
+            DetectionEngine engine = new DetectionEngine(s);
+
+            AssertFalse(engine.OnKeyDown('W', 1000).Triggered, "initial down should not trigger");
+            AssertFalse(engine.OnKeyDown('W', 4999).Triggered, "3999ms < 4000ms should not trigger");
+            DetectionDecision trigger = engine.OnKeyDown('W', 5000);
+            AssertTrue(trigger.Triggered, "4000ms should trigger hold timeout");
+            AssertEqual(PawTriggerReason.HoldTimeout, trigger.Reason, "hold timeout reason");
+            AssertTrue(trigger.Summary.Contains("4 秒"), "summary mentions threshold");
+
+            // Disabled channel never fires.
+            AppSettings off = new AppSettings();
+            off.HoldKeyEnabled = false;
+            off.HoldKeySeconds = 1;
+            off.Normalize(today);
+            DetectionEngine offEngine = new DetectionEngine(off);
+            AssertFalse(offEngine.OnKeyDown('W', 1000).Triggered, "disabled down");
+            AssertFalse(offEngine.OnKeyDown('W', 5000).Triggered, "disabled: held 4s but channel off");
+        }
+
+        private static void TestHoldTimeoutMultiKeyAndLatch()
+        {
+            DateTime today = new DateTime(2026, 12, 13);
+            AppSettings s = new AppSettings();
+            s.HoldKeyEnabled = true;
+            s.HoldKeySeconds = 3;
+            s.Normalize(today);
+            DetectionEngine engine = new DetectionEngine(s);
+
+            // Two non-adjacent keys held: no paw-paw trigger, no hold trigger yet.
+            engine.OnKeyDown('Q', 1000);
+            engine.OnKeyDown('P', 1500);
+            AssertFalse(engine.OnKeyDown('M', 2500).Triggered, "two held keys, none yet past 3s");
+
+            // Q has now been held 3500ms.
+            DetectionDecision trigger = engine.OnKeyDown('M', 4500);
+            AssertTrue(trigger.Triggered, "multi-key hold should trigger once");
+            AssertEqual(PawTriggerReason.HoldTimeout, trigger.Reason, "hold reason on multi-key");
+
+            // Latch: while locked (before Reset), no duplicate trigger.
+            AssertFalse(engine.OnKeyDown('F', 4600).Triggered, "latched: no re-trigger");
+            AssertFalse(engine.OnKeyDown('G', 4700).Triggered, "latched: no re-trigger 2");
+
+            // Reset models unlock; a fresh hold can trigger again.
+            engine.Reset();
+            engine.OnKeyDown('Z', 6000);
+            DetectionDecision again = engine.OnKeyDown('Z', 9000);
+            AssertTrue(again.Triggered, "after reset a new hold triggers again");
+        }
+
+        private static void TestHoldTimeoutPausedState()
+        {
+            DateTime today = new DateTime(2026, 12, 13);
+            AppSettings s = new AppSettings();
+            s.HoldKeyEnabled = true;
+            s.HoldKeySeconds = 2;
+            s.Normalize(today);
+            DetectionEngine engine = new DetectionEngine(s);
+
+            engine.Paused = true;
+            engine.OnKeyDown('W', 1000);
+            AssertFalse(engine.OnKeyDown('W', 5000).Triggered, "paused: held 4s should not trigger");
+
+            engine.Paused = false;
+            engine.OnKeyDown('W', 7000);
+            DetectionDecision trigger = engine.OnKeyDown('W', 9000);
+            AssertTrue(trigger.Triggered, "after unpause a 2s hold triggers");
+        }
+
+        private static void TestLogServiceWriteRolloverAndPrivacy()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "CatPawLock_LogTest_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                LogService log = new LogService(dir, 7, 2 * 1024 * 1024);
+                DateTime now = new DateTime(2026, 12, 13, 10, 30, 0, 123);
+
+                log.WriteAt(now, "启动", "程序启动 v1.0.1");
+                log.WriteAt(now, "解锁", LogFormat.Unlock("短口令", "自动检测-多键并发", 5.4));
+
+                string todayFile = Path.Combine(dir, "CatPawLock-2026-12-13.log");
+                AssertTrue(File.Exists(todayFile), "today's log file exists");
+
+                string content = File.ReadAllText(todayFile);
+                AssertTrue(content.Contains("2026-12-13T10:30:00.123"), "ISO timestamp written");
+                AssertTrue(content.Contains("[启动]"), "startup category written");
+                AssertTrue(content.Contains("[解锁]"), "unlock category written");
+                AssertTrue(content.Contains("解锁方式=短口令"), "unlock method written");
+                AssertTrue(content.Contains("持续=5.4秒"), "duration written");
+                AssertFalse(content.Contains("cat"), "passphrase must never reach disk");
+                AssertFalse(content.Contains("Key("), "key names must never reach disk");
+
+                // Daily rollover: a different date creates a separate file.
+                log.WriteAt(now.AddDays(-2), "启动", "旧日志");
+                AssertTrue(File.Exists(Path.Combine(dir, "CatPawLock-2026-12-11.log")), "previous-day file created");
+
+                // Newline injection is neutralized: one write => exactly one line.
+                int linesBefore = File.ReadAllLines(todayFile).Length;
+                log.WriteAt(now, "信息", "第一行\r\n[解锁] 注入的第二行\r\n第三行");
+                int linesAfter = File.ReadAllLines(todayFile).Length;
+                AssertEqual(linesBefore + 1, linesAfter, "embedded newlines must not forge extra log lines");
+
+                // Rotation when a single file exceeds its cap.
+                string rotDir = Path.Combine(dir, "rotate");
+                LogService small = new LogService(rotDir, 7, 64);
+                small.WriteAt(now, "信息", "012345678901234567890123456789012345678901234567890");
+                small.WriteAt(now, "信息", "second write forces rotation");
+                AssertTrue(small.CountLogFiles() >= 2, "oversized file rotated to .1");
+
+                // Cleanup deletes files older than the retention window.
+                string cleanDir = Path.Combine(dir, "cleanup");
+                LogService cleanup = new LogService(cleanDir, 2, 2 * 1024 * 1024);
+                cleanup.WriteAt(now.AddDays(-10), "启动", "very old");
+                string oldFile = Path.Combine(cleanDir, "CatPawLock-2026-12-03.log");
+                AssertTrue(File.Exists(oldFile), "old file written before cleanup");
+                cleanup.WriteAt(now, "启动", "today triggers cleanup");
+                AssertFalse(File.Exists(oldFile), "file older than retention deleted");
+            }
+            finally
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            }
+        }
+
+        private static void TestPhotoServiceDefaultOffAndFailureDegrade()
+        {
+            AssertFalse(new AppSettings().PhotoOnLock, "camera evidence default off");
+
+            string dir = Path.Combine(Path.GetTempPath(), "CatPawLock_PhotoTest_" + Guid.NewGuid().ToString("N"));
+            string logDir = dir + "_logs";
+            try
+            {
+                LogService logger = new LogService(logDir, 7, 2 * 1024 * 1024);
+
+                // Failure degrade: no camera / timeout -> no file, returns false.
+                PhotoService failSvc = new PhotoService(new FakeCapture { Result = false }, dir, logger);
+                AssertFalse(failSvc.TryCaptureLockPhoto(), "capture failure returns false");
+                AssertEqual(0, Directory.GetFiles(dir, "*.jpg").Length, "no file left after failure");
+
+                // Success path writes a JPEG file.
+                PhotoService okSvc = new PhotoService(new FakeCapture { Result = true }, dir, logger);
+                AssertTrue(okSvc.TryCaptureLockPhoto(), "capture success returns true");
+                string[] files = Directory.GetFiles(dir, "*.jpg");
+                AssertEqual(1, files.Length, "one evidence photo written");
+                AssertTrue(File.ReadAllBytes(files[0]).Length > 0, "photo has content");
+
+                // Retention prune (max files).
+                string pruneDir = Path.Combine(dir, "prune");
+                Directory.CreateDirectory(pruneDir);
+                for (int i = 0; i < 5; i++)
+                {
+                    File.WriteAllBytes(Path.Combine(pruneDir, "CatPawLock-" + i.ToString("D4") + ".jpg"), new byte[] { 1 });
+                }
+                PhotoService pruner = new PhotoService(null, pruneDir, logger, 2, long.MaxValue);
+                int removed = pruner.PruneOldPhotos();
+                AssertEqual(3, removed, "pruned 3 of 5");
+                AssertEqual(2, Directory.GetFiles(pruneDir, "*.jpg").Length, "2 remain after prune");
+            }
+            finally
+            {
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                if (Directory.Exists(logDir)) Directory.Delete(logDir, true);
             }
         }
     }

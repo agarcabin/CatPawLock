@@ -176,6 +176,13 @@ namespace CatPawLock.UI
                 size, brush, 1.7);
         }
 
+        public static UIElement CreateCameraIcon(double size, Brush brush)
+        {
+            return CreateStrokeIcon(
+                "M 4,7 L 8.2,7 L 9.6,4.6 L 14.4,4.6 L 15.8,7 L 20,7 C 20.8,7 21.4,7.6 21.4,8.4 L 21.4,17.6 C 21.4,18.4 20.8,19 20,19 L 4,19 C 3.2,19 2.6,18.4 2.6,17.6 L 2.6,8.4 C 2.6,7.6 3.2,7 4,7 Z M 12,9.4 C 9.9,9.4 8.2,11.1 8.2,13.2 C 8.2,15.3 9.9,17 12,17 C 14.1,17 15.8,15.3 15.8,13.2 C 15.8,11.1 14.1,9.4 12,9.4 Z",
+                size, brush, 1.6);
+        }
+
         public static UIElement CreateMinimizeIcon(double size, Brush brush)
         {
             return CreateStrokeIcon("M 6,12 L 18,12", size, brush, 1.8);
