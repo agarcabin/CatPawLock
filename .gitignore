@@ -1,0 +1,14 @@
+# Build artifacts and temporary files
+obj/
+bin/
+dist/*.exe
+dist/*.pdb
+dist/*.tmp
+*.user
+*.suo
+*.log
+.vs/
+.vscode/
+docs/screenshots/layout-audit.json
+docs/screenshots/layout-audit.txt
+docs/screenshots/demo-error.txt
