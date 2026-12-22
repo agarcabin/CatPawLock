@@ -15,6 +15,12 @@ using CatPawLock.Native;
 
 namespace CatPawLock.UI
 {
+    internal sealed class RecentRecordViewModel
+    {
+        public string Text { get; set; }
+        public string AssociationId { get; set; }
+    }
+
     internal sealed class MainWindow : Window
     {
         private readonly AppSettings _settings;
@@ -39,9 +45,9 @@ namespace CatPawLock.UI
         private readonly WarmToggleSwitch _autoDetectToggle;
         private readonly SegmentedPillSelector _sensitivityPill;
         private readonly TextBlock _sensitivityRuleText;
-        private readonly WarmToggleSwitch _holdKeyToggle;
-        private readonly WarmStepper _holdKeyStepper;
         private readonly TextBlock _holdKeySubtitle;
+        private readonly Border _recentRecordsCard;
+        private readonly StackPanel _recentRecordsStack;
 
         // Lock scope card elements
         private readonly Border _scopeCard;
@@ -68,10 +74,13 @@ namespace CatPawLock.UI
 
         // Footer
         private readonly TextBlock _footerText;
+        private Border _settingsEntry;
+        private bool _settingsMode;
 
         private bool _isUpdatingUi;
         private bool _allowRealClose;
         private uint _wakeWindowMessage;
+        private LogViewerWindow _recentWindow;
 
         public event Action LockOrUnlockRequested;
         public event Action TogglePauseRequested;
@@ -79,6 +88,7 @@ namespace CatPawLock.UI
         public event Action<bool> HotkeyRecordingChanged;
         public event Action<bool> StartupToggleChanged;
         public event Action ClearPhotosRequested;
+        public event Action ViewPhotosRequested;
 
         public MainWindow(AppSettings settings, bool demoMode, uint wakeWindowMessage)
         {
@@ -276,6 +286,10 @@ namespace CatPawLock.UI
             detectHeader.Children.Add(_autoDetectToggle);
             detectStack.Children.Add(detectHeader);
 
+            _holdKeySubtitle = CreateFieldLabel("猫咪同时踩到几个键，或一直压着一个键时，会自动锁住键盘。");
+            _holdKeySubtitle.TextWrapping = TextWrapping.Wrap;
+            detectStack.Children.Add(_holdKeySubtitle);
+
             _sensitivityPill = new SegmentedPillSelector(
                 new string[] { "轻柔", "标准", "灵敏" },
                 (int)_settings.Sensitivity);
@@ -284,7 +298,7 @@ namespace CatPawLock.UI
             {
                 if (_isUpdatingUi) return;
                 _settings.Sensitivity = (SensitivityLevel)idx;
-                _sensitivityRuleText.Text = SensitivityProfile.FromLevel(_settings.Sensitivity).ShortRuleText;
+                _sensitivityRuleText.Text = "当前档位：同一个键按住约 " + _settings.GetHoldTimeoutSeconds() + " 秒就会锁定。";
                 RaiseSettingsModified();
             };
             detectStack.Children.Add(_sensitivityPill);
@@ -296,84 +310,23 @@ namespace CatPawLock.UI
             _sensitivityRuleText.TextWrapping = TextWrapping.Wrap;
             _sensitivityRuleText.LineHeight = 15.5;
             _sensitivityRuleText.Margin = new Thickness(2, 2, 2, 0);
-            _sensitivityRuleText.Text = SensitivityProfile.FromLevel(_settings.Sensitivity).ShortRuleText;
+            _sensitivityRuleText.Text = "当前档位：同一个键按住约 " + _settings.GetHoldTimeoutSeconds() + " 秒就会锁定。";
             detectStack.Children.Add(_sensitivityRuleText);
-
-            // Hold-key timeout channel (shares the auto-detect trigger path & counter)
-            Border holdDivider = CreateHairlineDivider();
-            holdDivider.Margin = new Thickness(0, 5, 0, 0);
-            detectStack.Children.Add(holdDivider);
-
-            Grid holdRow = new Grid();
-            holdRow.Margin = new Thickness(0, 4, 0, 0);
-            holdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            holdRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            StackPanel holdLeft = new StackPanel();
-            holdLeft.VerticalAlignment = VerticalAlignment.Center;
-
-            TextBlock holdTitle = new TextBlock();
-            holdTitle.Text = "按住超时检测";
-            holdTitle.FontFamily = Theme.MainFont;
-            holdTitle.FontSize = 12.8;
-            holdTitle.FontWeight = FontWeights.Medium;
-            holdTitle.Foreground = Theme.TextPrimary;
-            holdLeft.Children.Add(holdTitle);
-
-            _holdKeySubtitle = new TextBlock();
-            _holdKeySubtitle.FontFamily = Theme.MainFont;
-            _holdKeySubtitle.FontSize = 10.5;
-            _holdKeySubtitle.Foreground = Theme.TextSecondary;
-            _holdKeySubtitle.Text = "任意键持续按住超过设定秒数即锁（1–10 秒）";
-            _holdKeySubtitle.Margin = new Thickness(0, 1, 0, 0);
-            holdLeft.Children.Add(_holdKeySubtitle);
-
-            Grid.SetColumn(holdLeft, 0);
-            holdRow.Children.Add(holdLeft);
-
-            StackPanel holdRight = new StackPanel();
-            holdRight.Orientation = Orientation.Horizontal;
-            holdRight.VerticalAlignment = VerticalAlignment.Center;
-            holdRight.Margin = new Thickness(8, 0, 0, 0);
-
-            _holdKeyStepper = new WarmStepper(
-                AppSettings.HoldKeySecondsMin,
-                AppSettings.HoldKeySecondsMax,
-                _settings.HoldKeySeconds);
-            _holdKeyStepper.ValueChanged += delegate(int val)
-            {
-                if (_isUpdatingUi) return;
-                _settings.HoldKeySeconds = val;
-                RaiseSettingsModified();
-            };
-            holdRight.Children.Add(_holdKeyStepper);
-
-            TextBlock secLabel = new TextBlock();
-            secLabel.Text = "秒";
-            secLabel.FontFamily = Theme.MainFont;
-            secLabel.FontSize = 11;
-            secLabel.Foreground = Theme.TextSecondary;
-            secLabel.VerticalAlignment = VerticalAlignment.Center;
-            secLabel.Margin = new Thickness(5, 0, 0, 0);
-            holdRight.Children.Add(secLabel);
-
-            _holdKeyToggle = new WarmToggleSwitch(_settings.HoldKeyEnabled, Theme.Accent);
-            _holdKeyToggle.Margin = new Thickness(10, 0, 0, 0);
-            _holdKeyToggle.Toggled += delegate(bool val)
-            {
-                if (_isUpdatingUi) return;
-                _settings.HoldKeyEnabled = val;
-                UpdateHoldKeyEnabledOpacity();
-                RaiseSettingsModified();
-            };
-            holdRight.Children.Add(_holdKeyToggle);
-
-            Grid.SetColumn(holdRight, 1);
-            holdRow.Children.Add(holdRight);
-            detectStack.Children.Add(holdRow);
 
             _autoDetectCard.Child = detectStack;
             _contentStack.Children.Add(_autoDetectCard);
+
+            // Keep the three sensitivity choices and the last five understandable events
+            // on the home screen so the status is useful without opening Settings.
+            _recentRecordsCard = CreateCard(new Thickness(14, 2, 14, 8), new Thickness(0, 0, 0, 6));
+            StackPanel recentStack = new StackPanel();
+            recentStack.Children.Add(CreateSectionTitle("最近记录"));
+            _recentRecordsStack = new StackPanel();
+            _recentRecordsStack.Margin = new Thickness(0, 4, 0, 1);
+            _recentRecordsStack.Children.Add(new TextBlock { Text = "还没有锁定或解锁记录", FontFamily = Theme.MainFont, FontSize = 11.5, Foreground = Theme.TextSecondary, Margin = new Thickness(2, 0, 2, 0) });
+            recentStack.Children.Add(_recentRecordsStack);
+            _recentRecordsCard.Child = recentStack;
+            _contentStack.Children.Add(_recentRecordsCard);
 
             // 3. Lock Scope Card
             _scopeCard = CreateCard(new Thickness(14, 8, 14, 8), new Thickness(0, 0, 0, 6));
@@ -650,7 +603,7 @@ namespace CatPawLock.UI
             evDivider.Margin = new Thickness(0, 7, 0, 0);
             settingsStack.Children.Add(evDivider);
 
-            TextBlock evTitle = CreateSectionTitle("留证与日志");
+            TextBlock evTitle = CreateSectionTitle("照片与最近记录");
             evTitle.Margin = new Thickness(0, 4, 0, 0);
             settingsStack.Children.Add(evTitle);
 
@@ -661,7 +614,7 @@ namespace CatPawLock.UI
                 _settings.PhotoOnLock = val;
                 RaiseSettingsModified();
             };
-            settingsStack.Children.Add(CreateCompactToggleRow("锁定时拍照留证 · 仅存本机、不联网", _photoToggle, new Thickness(0, 3, 0, 3)));
+            settingsStack.Children.Add(CreateCompactToggleRow("锁定时拍一张照片 · 仅存本机", _photoToggle, new Thickness(0, 3, 0, 3)));
 
             Grid photoActions = new Grid();
             photoActions.Margin = new Thickness(0, 2, 0, 0);
@@ -669,11 +622,12 @@ namespace CatPawLock.UI
             photoActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
             photoActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            Border openPhotosBtn = CreateSmallButton("打开照片目录");
+            Border openPhotosBtn = CreateSmallButton("查看照片");
             openPhotosBtn.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
             {
                 e.Handled = true;
-                OpenPhotosFolder();
+                Action handler = ViewPhotosRequested;
+                if (handler != null) handler();
             };
             Grid.SetColumn(openPhotosBtn, 0);
             photoActions.Children.Add(openPhotosBtn);
@@ -698,27 +652,25 @@ namespace CatPawLock.UI
             logActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
             logActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            Border openLogBtn = CreateSmallButton("打开日志文件夹");
-            openLogBtn.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
-            {
-                e.Handled = true;
-                OpenLogFolder();
-            };
-            Grid.SetColumn(openLogBtn, 0);
-            logActions.Children.Add(openLogBtn);
-
-            Border viewLogBtn = CreateSmallButton("查看最近日志");
+            Border viewLogBtn = CreateSmallButton("查看最近记录");
+            Grid.SetColumn(viewLogBtn, 0);
             viewLogBtn.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
             {
                 e.Handled = true;
                 OpenLogViewer();
             };
-            Grid.SetColumn(viewLogBtn, 2);
+            Grid.SetColumn(viewLogBtn, 0);
             logActions.Children.Add(viewLogBtn);
             settingsStack.Children.Add(logActions);
 
             _settingsCard.Child = settingsStack;
             _contentStack.Children.Add(_settingsCard);
+
+            // The home view stays focused on status and the two core actions. Configuration
+            // cards are revealed from the single Settings entry in the header.
+            _autoDetectCard.Visibility = Visibility.Visible;
+            _scopeCard.Visibility = Visibility.Collapsed;
+            _settingsCard.Visibility = Visibility.Collapsed;
 
             // Footer reassurance text
             _footerText = new TextBlock();
@@ -740,10 +692,10 @@ namespace CatPawLock.UI
             Content = outerFrame;
 
             UpdateSensitivityEnabledOpacity();
-            UpdateHoldKeyEnabledOpacity();
 
             SourceInitialized += OnSourceInitialized;
             Closing += OnWindowClosing;
+            StateChanged += OnWindowStateChanged;
         }
 
         private Border BuildHeaderBar()
@@ -798,6 +750,18 @@ namespace CatPawLock.UI
             Grid.SetColumn(brand, 0);
             grid.Children.Add(brand);
 
+            _settingsEntry = CreateSmallButton("设置");
+            _settingsEntry.Height = 26;
+            _settingsEntry.Margin = new Thickness(0, 0, 7, 0);
+            _settingsEntry.VerticalAlignment = VerticalAlignment.Center;
+            _settingsEntry.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                ToggleSettingsView();
+            };
+            Grid.SetColumn(_settingsEntry, 1);
+            grid.Children.Add(_settingsEntry);
+
             StackPanel winButtons = new StackPanel();
             winButtons.Orientation = Orientation.Horizontal;
             winButtons.VerticalAlignment = VerticalAlignment.Center;
@@ -819,19 +783,43 @@ namespace CatPawLock.UI
             };
             winButtons.Children.Add(closeBtn);
 
-            Grid.SetColumn(winButtons, 1);
+            Grid.SetColumn(winButtons, 2);
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.Children.Add(winButtons);
 
             bar.Child = grid;
             bar.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
             {
-                if (e.ChangedButton == MouseButton.Left && e.ButtonState == MouseButtonState.Pressed)
+                // Only the empty header surface starts a move. Starting DragMove from
+                // the bubbling event of a child control swallowed the Settings click.
+                if (e.OriginalSource == bar && e.ChangedButton == MouseButton.Left && e.ButtonState == MouseButtonState.Pressed)
                 {
+                    e.Handled = true;
                     try { DragMove(); } catch { }
                 }
             };
 
             return bar;
+        }
+
+        internal bool SettingsVisible { get { return _settingsCard.IsVisible; } }
+
+        public void ToggleSettingsView()
+        {
+            _settingsMode = !_settingsMode;
+            _autoDetectCard.Visibility = Visibility.Visible;
+            _scopeCard.Visibility = _settingsMode ? Visibility.Visible : Visibility.Collapsed;
+            _settingsCard.Visibility = _settingsMode ? Visibility.Visible : Visibility.Collapsed;
+            _settingsEntry.Child = new TextBlock
+            {
+                Text = _settingsMode ? "返回" : "设置",
+                FontFamily = Theme.MainFont,
+                FontSize = 12,
+                Foreground = Theme.TextPrimary,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            UpdateLayout();
         }
 
         private static Border CreateHeaderIconButton(UIElement icon, string tooltip)
@@ -1056,41 +1044,29 @@ namespace CatPawLock.UI
             return btn;
         }
 
-        private void OpenPhotosFolder()
-        {
-            string dir = PhotoService.DefaultDirectory;
-            try
-            {
-                Directory.CreateDirectory(dir);
-                Process.Start("explorer.exe", "\"" + dir + "\"");
-            }
-            catch
-            {
-            }
-        }
-
-        private void OpenLogFolder()
-        {
-            string dir = LogService.DefaultDirectory;
-            try
-            {
-                Directory.CreateDirectory(dir);
-                Process.Start("explorer.exe", "\"" + dir + "\"");
-            }
-            catch
-            {
-            }
-        }
-
         private void OpenLogViewer()
         {
             if (_demoMode)
             {
                 return;
             }
-            LogViewerWindow viewer = new LogViewerWindow(LogService.CreateDefault());
-            viewer.Show();
-            viewer.Activate();
+            if (_recentWindow == null)
+            {
+                _recentWindow = new LogViewerWindow(LogService.CreateDefault());
+                _recentWindow.Owner = this;
+                _recentWindow.ReturnedHome += delegate
+                {
+                    _recentWindow = null;
+                    if (_allowRealClose) return;
+                    if (_settingsMode) ToggleSettingsView();
+                    ShowAndActivate();
+                };
+            }
+            if (!_recentWindow.IsVisible)
+            {
+                _recentWindow.Show();
+            }
+            _recentWindow.Activate();
         }
 
         private void OnPassphraseTextChanged(object sender, TextChangedEventArgs e)
@@ -1151,14 +1127,6 @@ namespace CatPawLock.UI
             _sensitivityRuleText.Opacity = op;
         }
 
-        private void UpdateHoldKeyEnabledOpacity()
-        {
-            double op = _settings.HoldKeyEnabled ? 1.0 : 0.45;
-            _holdKeyStepper.Opacity = op;
-            _holdKeyStepper.IsEnabled = _settings.HoldKeyEnabled;
-            _holdKeySubtitle.Opacity = op;
-        }
-
         public void SyncSettingsToUi()
         {
             _isUpdatingUi = true;
@@ -1166,7 +1134,7 @@ namespace CatPawLock.UI
             {
                 _autoDetectToggle.SetChecked(_settings.AutoDetectEnabled, false, false);
                 _sensitivityPill.SelectIndex((int)_settings.Sensitivity, false);
-                _sensitivityRuleText.Text = SensitivityProfile.FromLevel(_settings.Sensitivity).ShortRuleText;
+                _sensitivityRuleText.Text = "当前档位：同一个键按住约 " + _settings.GetHoldTimeoutSeconds() + " 秒就会锁定。";
                 _lockTouchpadToggle.SetChecked(_settings.LockTouchpad, false, false);
                 _lockMouseToggle.SetChecked(_settings.LockMouse, false, false);
                 _passphraseInput.Text = _settings.UnlockPassphrase;
@@ -1175,11 +1143,8 @@ namespace CatPawLock.UI
                 _unlockHotkeyRecorder.Hotkey = _settings.GetUnlockHotkeySpec();
                 _showOverlayToggle.SetChecked(_settings.ShowLockOverlay, false, false);
                 _startupToggle.SetChecked(_settings.LaunchAtStartup, false, false);
-                _holdKeyToggle.SetChecked(_settings.HoldKeyEnabled, false, false);
-                _holdKeyStepper.Value = _settings.HoldKeySeconds;
                 _photoToggle.SetChecked(_settings.PhotoOnLock, false, false);
                 UpdateSensitivityEnabledOpacity();
-                UpdateHoldKeyEnabledOpacity();
             }
             finally
             {
@@ -1265,8 +1230,47 @@ namespace CatPawLock.UI
             _pointerStatusDot.Fill = summary.HasTouchpad ? Theme.ActiveGreen : Theme.Accent;
         }
 
+        public event Action<string> ViewPhotoRequested;
+
+        public void UpdateRecentRecords(RecentRecordViewModel[] records)
+        {
+            _recentRecordsStack.Children.Clear();
+            if (records == null || records.Length == 0)
+            {
+                _recentRecordsStack.Children.Add(new TextBlock { Text = "还没有锁定或解锁记录", FontFamily = Theme.MainFont, FontSize = 11.5, Foreground = Theme.TextSecondary, Margin = new Thickness(2, 0, 2, 0) });
+                return;
+            }
+            for (int i = 0; i < records.Length; i++)
+            {
+                RecentRecordViewModel record = records[i];
+                Grid row = new Grid { Margin = new Thickness(2, 0, 2, 2) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                TextBlock label = new TextBlock { Text = record.Text ?? string.Empty, FontFamily = Theme.MainFont, FontSize = 11.5, Foreground = Theme.TextSecondary, VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(label, 0);
+                row.Children.Add(label);
+                if (record.Text != null && record.Text.IndexOf("已保护键盘", StringComparison.Ordinal) >= 0)
+                {
+                    Border view = CreateSmallButton("查看小猫");
+                    view.Height = 24;
+                    view.Margin = new Thickness(8, 0, 0, 0);
+                    string id = record.AssociationId;
+                    view.MouseLeftButtonUp += delegate(object sender, MouseButtonEventArgs e)
+                    {
+                        e.Handled = true;
+                        Action<string> handler = ViewPhotoRequested;
+                        if (handler != null) handler(id);
+                    };
+                    Grid.SetColumn(view, 1);
+                    row.Children.Add(view);
+                }
+                _recentRecordsStack.Children.Add(row);
+            }
+        }
+
         public void ShowAndActivate()
         {
+            ShowInTaskbar = true;
             if (!IsVisible)
             {
                 Show();
@@ -1287,7 +1291,17 @@ namespace CatPawLock.UI
             {
                 return;
             }
+            ShowInTaskbar = false;
             Hide();
+        }
+
+        private void OnWindowStateChanged(object sender, EventArgs e)
+        {
+            if (!_demoMode && WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+                HideToTray();
+            }
         }
 
         public void AllowRealClose()
@@ -1356,7 +1370,9 @@ namespace CatPawLock.UI
             }
 
             // Verify cards are stacked cleanly without overlap
-            Border[] cards = new Border[] { _heroCard, _autoDetectCard, _scopeCard, _settingsCard };
+            Border[] cards = _settingsMode
+                ? new Border[] { _heroCard, _autoDetectCard, _recentRecordsCard, _scopeCard, _settingsCard }
+                : new Border[] { _heroCard, _autoDetectCard, _recentRecordsCard };
             double prevBottom = -1.0;
             for (int i = 0; i < cards.Length; i++)
             {

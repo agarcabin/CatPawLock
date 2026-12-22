@@ -93,10 +93,12 @@ namespace CatPawLock
 
             WireEvents();
 
+            new System.Windows.Interop.WindowInteropHelper(_mainWindow).EnsureHandle();
             _guard.Start(true);
             _mainWindow.SyncSettingsToUi();
             _mainWindow.UpdateGuardState(_guard.GetSnapshot());
             _mainWindow.UpdatePointerStatus(_guard.GetPointerSummary());
+            RefreshRecentRecords();
             _tray.UpdateState(_guard.GetSnapshot(), _settings);
 
             if (!startMinimized)
@@ -113,6 +115,8 @@ namespace CatPawLock
             };
             _mainWindow.TogglePauseRequested += TogglePauseState;
             _mainWindow.ClearPhotosRequested += ClearPhotos;
+            _mainWindow.ViewPhotosRequested += ShowPhotos;
+            _mainWindow.ViewPhotoRequested += ShowPhoto;
             _mainWindow.HotkeyRecordingChanged += delegate(bool recording)
             {
                 _guard.SuppressHotkeysForRecording = recording;
@@ -202,11 +206,36 @@ namespace CatPawLock
             {
                 return;
             }
+            MessageBoxResult answer = MessageBox.Show("要清空最近照片吗？此操作无法撤销。", AppInfo.Title, MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes)
+            {
+                return;
+            }
             int removed = _photoService.ClearAll();
             if (_logger != null)
             {
-                _logger.WriteInfo(string.Format("已清空证据照片目录（删除 {0} 张）", removed));
+                _logger.WriteInfo(string.Format("已清空照片（删除 {0} 张）", removed));
             }
+        }
+
+        private void ShowPhotos()
+        {
+            PhotoGalleryWindow gallery = new PhotoGalleryWindow(_photoService != null ? _photoService.DirectoryPath : PhotoService.DefaultDirectory);
+            gallery.Owner = _mainWindow;
+            gallery.ShowDialog();
+        }
+
+        private void ShowPhoto(string associationId)
+        {
+            string path = _photoService.FindPhotoForAssociation(associationId);
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            {
+                MessageBox.Show("这次没有找到照片。请确认当时已打开拍照，并且照片没有被清理。", AppInfo.Title, MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            PhotoGalleryWindow gallery = new PhotoGalleryWindow(_photoService != null ? _photoService.DirectoryPath : PhotoService.DefaultDirectory, path);
+            gallery.Owner = _mainWindow;
+            gallery.ShowDialog();
         }
 
         private void TogglePauseState()
@@ -226,8 +255,44 @@ namespace CatPawLock
         private void OnGuardStateChanged(GuardStateSnapshot snapshot)
         {
             _mainWindow.UpdateGuardState(snapshot);
+            RefreshRecentRecords();
             _tray.UpdateState(snapshot, _settings);
             UpdateOverlayVisibility(snapshot);
+        }
+
+        private void RefreshRecentRecords()
+        {
+            if (_mainWindow != null && _logger != null)
+            {
+                string[] lines = _logger.ReadRecentLines(5, delegate(string entry)
+                {
+                    return entry.Length >= 28 && (entry.Substring(24).StartsWith("[锁定]") || entry.Substring(24).StartsWith("[解锁]"));
+                });
+                List<RecentRecordViewModel> records = new List<RecentRecordViewModel>();
+                for (int i = lines.Length - 1; i >= 0 && records.Count < 5; i--)
+                {
+                    string line = lines[i] ?? string.Empty;
+                    bool locked = line.IndexOf("[锁定]", StringComparison.Ordinal) >= 0;
+                    bool unlocked = line.IndexOf("[解锁]", StringComparison.Ordinal) >= 0;
+                    if (!locked && !unlocked) continue;
+                    string time = line.Length >= 16 ? line.Substring(0, 16).Replace('T', ' ') : "刚刚";
+                    string id = string.Empty;
+                    int idPos = line.IndexOf("关联ID=", StringComparison.Ordinal);
+                    if (idPos >= 0)
+                    {
+                        int start = idPos + "关联ID=".Length;
+                        int end = line.IndexOf(';', start);
+                        if (end < 0) end = line.Length;
+                        id = line.Substring(start, end - start).Trim();
+                    }
+                    records.Add(new RecentRecordViewModel
+                    {
+                        Text = time + "  " + (locked ? "已保护键盘！" : "已解除保护"),
+                        AssociationId = id
+                    });
+                }
+                _mainWindow.UpdateRecentRecords(records.ToArray());
+            }
         }
 
         private void UpdateOverlayVisibility(GuardStateSnapshot snapshot)
@@ -395,7 +460,7 @@ namespace CatPawLock
                     PointerDeviceSummary deviceSummary = probe.GetSummary();
                     probe.Dispose();
 
-                    MainWindow mainWin = new MainWindow(demoSettings, true, 0);
+                    MainWindow mainWin = new MainWindow(demoSettings, false, 0);
                     mainWin.Left = -2000;
                     mainWin.Top = 60;
                     mainWin.ShowInTaskbar = false;
@@ -408,12 +473,37 @@ namespace CatPawLock
                     monitoringSnap.AutoDetectEnabled = true;
                     monitoringSnap.TodayBlockedCount = 3;
                     mainWin.UpdateGuardState(monitoringSnap);
+                    mainWin.UpdateRecentRecords(new RecentRecordViewModel[]
+                    {
+                        new RecentRecordViewModel { Text = "今天 11:40  已保护键盘！", AssociationId = string.Empty },
+                        new RecentRecordViewModel { Text = "今天 11:40  已解除保护", AssociationId = string.Empty }
+                    });
 
                     mainWin.Show();
                     FlushDispatcher();
 
                     List<string> audit = mainWin.RunGeometryAudit();
                     SaveVisualPng(mainWin, Path.Combine(outputDir, "main-window.png"), 192.0, Color.FromRgb(0xF3, 0xEC, 0xE2));
+
+                    // Exercise the same code path as the header Settings click and verify
+                    // that the settings view opens, then return to the home view.
+                    mainWin.ToggleSettingsView();
+                    FlushDispatcher();
+                    audit.Add("Settings open: pass=" + mainWin.SettingsVisible);
+                    SaveVisualPng(mainWin, Path.Combine(outputDir, "main-window-settings.png"), 192.0, Color.FromRgb(0xF3, 0xEC, 0xE2));
+                    mainWin.ToggleSettingsView();
+                    FlushDispatcher();
+
+                    audit.Add("Settings return: pass=" + !mainWin.SettingsVisible);
+                    for (int cycle = 0; cycle < 3; cycle++)
+                    {
+                        mainWin.WindowState = WindowState.Minimized;
+                        FlushDispatcher();
+                        audit.Add("Tray hide: pass=" + !mainWin.IsVisible);
+                        mainWin.ShowAndActivate();
+                        FlushDispatcher();
+                        audit.Add("Tray restore: pass=" + (mainWin.IsVisible && mainWin.WindowState == WindowState.Normal));
+                    }
 
                     // Locked state main window preview
                     GuardStateSnapshot lockedSnap = new GuardStateSnapshot();
@@ -449,17 +539,19 @@ namespace CatPawLock
                     logViewer.Top = 60;
                     logViewer.SetDemoLines(new string[]
                     {
-                        "2026-12-13T09:12:01.204 [启动] 程序启动 v1.0.1（配置=C:\\Users\\...\\settings.json）",
-                        "2026-12-13T09:14:33.981 [锁定] 锁定原因=自动检测-多键并发; 详情=检测到 3 个相邻按键同时被压下",
-                        "2026-12-13T09:14:39.402 [解锁] 解锁方式=短口令; 锁定原因=自动检测-多键并发; 持续=5.4秒",
-                        "2026-12-13T10:02:15.110 [锁定] 锁定原因=自动检测-按住超时; 详情=检测到按键持续按住超过 4 秒",
-                        "2026-12-13T10:02:20.887 [解锁] 解锁方式=超时自动解锁; 锁定原因=自动检测-按住超时; 持续=5.8秒",
-                        "2026-12-13T11:40:02.556 [拍照] 已保存证据照片 CatPawLock-20261213-114002-556.jpg"
+                        "今天 09:12　开始守护",
+                        "今天 09:14　发现猫咪踩到键盘，已保护输入",
+                        "今天 09:14　已解锁",
+                        "今天 10:02　发现按键持续被压住，已保护输入",
+                        "今天 10:02　已解锁",
+                        "今天 11:40　照片已保存到本机"
                     });
                     logViewer.Show();
                     FlushDispatcher();
                     SaveVisualPng(logViewer, Path.Combine(outputDir, "log-viewer.png"), 192.0, Color.FromRgb(0xF3, 0xEC, 0xE2));
+
                     logViewer.Close();
+                    audit.Add("Records close: pass=" + !logViewer.IsVisible);
 
                     overlay.Close();
                     mainWin.AllowRealClose();

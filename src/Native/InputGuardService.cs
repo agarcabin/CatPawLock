@@ -216,6 +216,7 @@ namespace CatPawLock.Native
             _lastTriggerNote = triggerNote ?? string.Empty;
             _lockReasonCategory = FormatLockReasonCategory(source, reason);
             _lockedAt = DateTime.Now;
+            string associationId = Guid.NewGuid().ToString("N");
             _engine.Reset();
             _passphraseMatcher.Reset();
             _lockedDownKeys.Clear();
@@ -231,8 +232,8 @@ namespace CatPawLock.Native
                 NotifyTodayCountChangedAsync();
             }
 
-            LogLock();
-            KickOffPhotoCapture();
+            LogLock(associationId);
+            KickOffPhotoCapture(associationId);
 
             EmitStateChanged();
         }
@@ -296,6 +297,12 @@ namespace CatPawLock.Native
         {
             if (!_isLocked)
             {
+                if (!_suppressHotkeysForRecording)
+                {
+                    DetectionDecision decision = _engine.CheckHold((long)NativeMethods.GetTickCount64());
+                    if (decision.Triggered)
+                        Lock(GuardLockSource.AutoCatPaw, decision.Reason, decision.Summary, decision.TriggerVk);
+                }
                 return;
             }
 
@@ -546,10 +553,10 @@ namespace CatPawLock.Native
             _dispatcher.BeginInvoke(new Action(delegate { handler(); }));
         }
 
-        private void LogLock()
+        private void LogLock(string associationId)
         {
             if (_logger == null) return;
-            _logger.WriteLock(LogFormat.Lock(_lockReasonCategory, _lastTriggerNote));
+            _logger.WriteLock(LogFormat.Lock(_lockReasonCategory, _lastTriggerNote + "; 关联ID=" + associationId));
         }
 
         private void LogUnlock(UnlockMethod method)
@@ -562,7 +569,7 @@ namespace CatPawLock.Native
                 seconds));
         }
 
-        private void KickOffPhotoCapture()
+        private void KickOffPhotoCapture(string associationId)
         {
             if (_photoService == null || !_settings.PhotoOnLock)
             {
@@ -573,7 +580,7 @@ namespace CatPawLock.Native
             // enforces its own ~3 s timeout before releasing the camera.
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                _photoService.TryCaptureLockPhoto();
+                _photoService.TryCaptureLockPhoto(associationId);
             });
         }
 

@@ -147,6 +147,11 @@ namespace CatPawLock.Core
         /// </summary>
         public string[] ReadRecentLines(int maxLines)
         {
+            return ReadRecentLines(maxLines, null);
+        }
+
+        public string[] ReadRecentLines(int maxLines, Predicate<string> filter)
+        {
             if (maxLines <= 0)
             {
                 return new string[0];
@@ -154,35 +159,26 @@ namespace CatPawLock.Core
 
             lock (_sync)
             {
-                return ToOldestFirst(ListLogFilesNewestFirst(), maxLines);
+                return ToOldestFirst(ListLogFilesNewestFirst(), maxLines, filter);
             }
         }
 
-        private string[] ToOldestFirst(string[] filesNewestFirst, int maxLines)
+        private string[] ToOldestFirst(string[] filesNewestFirst, int maxLines, Predicate<string> filter)
         {
             List<string> collected = new List<string>();
-            for (int i = filesNewestFirst.Length - 1; i >= 0 && collected.Count < maxLines; i--)
+            foreach (string file in filesNewestFirst)
             {
                 try
                 {
-                    string[] lines = File.ReadAllLines(filesNewestFirst[i], Encoding.UTF8);
-                    if (collected.Count + lines.Length > maxLines)
-                    {
-                        int skip = collected.Count + lines.Length - maxLines;
-                        for (int j = skip; j < lines.Length; j++)
-                        {
-                            collected.Add(lines[j]);
-                        }
-                    }
-                    else
-                    {
-                        collected.AddRange(lines);
-                    }
+                    string[] lines = File.ReadAllLines(file, Encoding.UTF8);
+                    for (int j = lines.Length - 1; j >= 0 && collected.Count < maxLines; j--)
+                        if (filter == null || filter(lines[j])) collected.Add(lines[j]);
                 }
-                catch
-                {
-                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (collected.Count == maxLines) break;
             }
+            collected.Reverse();
             return collected.ToArray();
         }
 
@@ -207,8 +203,13 @@ namespace CatPawLock.Core
             }
 
             string[] files = Directory.GetFiles(_directory, FilePrefix + "*" + FileExtension + "*");
-            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
-            Array.Reverse(files);
+            Array.Sort(files, delegate(string left, string right)
+            {
+                string l = Path.GetFileName(left);
+                string r = Path.GetFileName(right);
+                int day = string.CompareOrdinal(r.Split('.')[0], l.Split('.')[0]);
+                return day == 0 ? string.CompareOrdinal(l, r) : day;
+            });
             return files;
         }
 

@@ -47,7 +47,7 @@ namespace CatPawLock.Core
         {
             _settings = settings ?? new AppSettings();
             _pawDetector = new CatPawDetector(_settings.Sensitivity);
-            _holdDetector = new HoldKeyDetector(_settings.HoldKeySeconds * 1000L);
+            _holdDetector = new HoldKeyDetector(_settings.GetHoldTimeoutSeconds() * 1000L);
         }
 
         public bool Paused
@@ -74,7 +74,7 @@ namespace CatPawLock.Core
             }
             _settings = settings;
             _pawDetector.Sensitivity = settings.Sensitivity;
-            _holdDetector.ThresholdMs = settings.HoldKeySeconds * 1000L;
+            _holdDetector.ThresholdMs = settings.GetHoldTimeoutSeconds() * 1000L;
             Reset();
         }
 
@@ -105,22 +105,20 @@ namespace CatPawLock.Core
                 return new DetectionDecision(true, paw.Reason, paw.Summary, vkCode);
             }
 
-            if (_settings.HoldKeyEnabled && !KeyboardLayout.IsModifierKey(vkCode))
-            {
-                _holdDetector.OnKeyDown(vkCode, nowMs);
-                if (_commandModifiers.Count == 0)
-                {
-                    int heldVk;
-                    if (_holdDetector.CheckHold(nowMs, out heldVk))
-                    {
-                        _latched = true;
-                        string summary = string.Format("检测到按键持续按住超过 {0} 秒", _settings.HoldKeySeconds);
-                        return new DetectionDecision(true, PawTriggerReason.HoldTimeout, summary, heldVk);
-                    }
-                }
-            }
+            _holdDetector.OnKeyDown(vkCode, nowMs);
+            return CheckHold(nowMs);
+        }
 
-            return DetectionDecision.NotTriggered;
+        public DetectionDecision CheckHold(long nowMs)
+        {
+            int heldVk;
+            if (!_settings.AutoDetectEnabled || _paused || _latched || _commandModifiers.Count != 0
+                || !_holdDetector.CheckHold(nowMs, out heldVk))
+                return DetectionDecision.NotTriggered;
+
+            _latched = true;
+            string summary = string.Format("检测到按键持续按住约 {0} 秒", _holdDetector.ThresholdMs / 1000);
+            return new DetectionDecision(true, PawTriggerReason.HoldTimeout, summary, heldVk);
         }
 
         public void OnKeyUp(int vkCode, long nowMs)

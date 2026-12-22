@@ -86,6 +86,8 @@ namespace CatPawLock.Tests
         /// </summary>
         private static string TestTempRoot()
         {
+            string root = Environment.GetEnvironmentVariable("CATPAW_TEST_TEMP");
+            if (!string.IsNullOrWhiteSpace(root)) return root;
             string temp = Environment.GetEnvironmentVariable("TEMP");
             if (string.IsNullOrWhiteSpace(temp))
             {
@@ -490,8 +492,8 @@ namespace CatPawLock.Tests
 
             string json = s.ToJson();
             AppSettings loaded = AppSettings.FromJson(json, today);
-            AssertEqual(false, loaded.HoldKeyEnabled, "HoldKeyEnabled roundtrip");
-            AssertEqual(7, loaded.HoldKeySeconds, "HoldKeySeconds roundtrip");
+            AssertEqual(true, loaded.HoldKeyEnabled, "HoldKeyEnabled roundtrip");
+            AssertEqual(4, loaded.HoldKeySeconds, "HoldKeySeconds roundtrip");
             AssertEqual(true, loaded.PhotoOnLock, "PhotoOnLock roundtrip");
 
             // Old config missing the new fields falls back to defaults.
@@ -500,33 +502,25 @@ namespace CatPawLock.Tests
             AssertEqual(AppSettings.HoldKeySecondsDefault, old.HoldKeySeconds, "old config -> 4s default");
             AssertEqual(false, old.PhotoOnLock, "old config -> photo off default");
 
-            // Out-of-range seconds are normalized to default.
-            AssertEqual(4, AppSettings.FromJson("{\"HoldKeySeconds\":99}", today).HoldKeySeconds, "99 -> 4");
-            AssertEqual(4, AppSettings.FromJson("{\"HoldKeySeconds\":0}", today).HoldKeySeconds, "0 -> 4");
-            AssertEqual(1, AppSettings.FromJson("{\"HoldKeySeconds\":1}", today).HoldKeySeconds, "1 kept");
-            AssertEqual(10, AppSettings.FromJson("{\"HoldKeySeconds\":10}", today).HoldKeySeconds, "10 kept");
+            AppSettings migrated = AppSettings.FromJson("{\"AutoDetectEnabled\":true,\"Sensitivity\":2,\"HoldKeyEnabled\":false,\"HoldKeySeconds\":10,\"PhotoOnLock\":true}", today);
+            AssertEqual(true, migrated.HoldKeyEnabled, "master switch replaces legacy switch");
+            AssertEqual(2, migrated.HoldKeySeconds, "sensitive tier replaces legacy timeout");
+            AssertEqual(true, migrated.PhotoOnLock, "preserve camera choice");
         }
 
         private static void TestHoldTimeoutThresholdBoundary()
         {
             DateTime today = new DateTime(2026, 12, 13);
-            AppSettings s = new AppSettings();
-            s.HoldKeyEnabled = true;
-            s.HoldKeySeconds = 4;
-            s.Normalize(today);
-            DetectionEngine engine = new DetectionEngine(s);
-
-            AssertFalse(engine.OnKeyDown('W', 1000).Triggered, "initial down should not trigger");
-            AssertFalse(engine.OnKeyDown('W', 4999).Triggered, "3999ms < 4000ms should not trigger");
-            DetectionDecision trigger = engine.OnKeyDown('W', 5000);
-            AssertTrue(trigger.Triggered, "4000ms should trigger hold timeout");
-            AssertEqual(PawTriggerReason.HoldTimeout, trigger.Reason, "hold timeout reason");
-            AssertTrue(trigger.Summary.Contains("4 秒"), "summary mentions threshold");
-
-            // Disabled channel never fires.
-            AppSettings off = new AppSettings();
-            off.HoldKeyEnabled = false;
-            off.HoldKeySeconds = 1;
+            int[] thresholds = { 6000, 4000, 2000 };
+            for (int tier = 0; tier < thresholds.Length; tier++)
+            {
+                AppSettings s = new AppSettings { Sensitivity = (SensitivityLevel)tier };
+                DetectionEngine engine = new DetectionEngine(s);
+                AssertFalse(engine.OnKeyDown('W', 0).Triggered, "initial press");
+                AssertFalse(engine.OnKeyDown('W', thresholds[tier] - 1).Triggered, "before threshold");
+                AssertEqual(PawTriggerReason.HoldTimeout, engine.CheckHold(thresholds[tier]).Reason, "tier threshold");
+            }
+            AppSettings off = new AppSettings { AutoDetectEnabled = false };
             off.Normalize(today);
             DetectionEngine offEngine = new DetectionEngine(off);
             AssertFalse(offEngine.OnKeyDown('W', 1000).Triggered, "disabled down");
@@ -537,18 +531,17 @@ namespace CatPawLock.Tests
         {
             DateTime today = new DateTime(2026, 12, 13);
             AppSettings s = new AppSettings();
-            s.HoldKeyEnabled = true;
-            s.HoldKeySeconds = 3;
+            s.Sensitivity = SensitivityLevel.Standard;
             s.Normalize(today);
             DetectionEngine engine = new DetectionEngine(s);
 
             // Two non-adjacent keys held: no paw-paw trigger, no hold trigger yet.
             engine.OnKeyDown('Q', 1000);
             engine.OnKeyDown('P', 1500);
-            AssertFalse(engine.OnKeyDown('M', 2500).Triggered, "two held keys, none yet past 3s");
+            AssertFalse(engine.OnKeyDown('M', 2500).Triggered, "two held keys, none yet past 4s");
 
-            // Q has now been held 3500ms.
-            DetectionDecision trigger = engine.OnKeyDown('M', 4500);
+            // Q has now been held 4000ms.
+            DetectionDecision trigger = engine.OnKeyDown('M', 5000);
             AssertTrue(trigger.Triggered, "multi-key hold should trigger once");
             AssertEqual(PawTriggerReason.HoldTimeout, trigger.Reason, "hold reason on multi-key");
 
@@ -559,7 +552,7 @@ namespace CatPawLock.Tests
             // Reset models unlock; a fresh hold can trigger again.
             engine.Reset();
             engine.OnKeyDown('Z', 6000);
-            DetectionDecision again = engine.OnKeyDown('Z', 9000);
+            DetectionDecision again = engine.OnKeyDown('Z', 10000);
             AssertTrue(again.Triggered, "after reset a new hold triggers again");
         }
 
@@ -567,8 +560,7 @@ namespace CatPawLock.Tests
         {
             DateTime today = new DateTime(2026, 12, 13);
             AppSettings s = new AppSettings();
-            s.HoldKeyEnabled = true;
-            s.HoldKeySeconds = 2;
+            s.Sensitivity = SensitivityLevel.Sensitive;
             s.Normalize(today);
             DetectionEngine engine = new DetectionEngine(s);
 
@@ -590,7 +582,7 @@ namespace CatPawLock.Tests
                 LogService log = new LogService(dir, 7, 2 * 1024 * 1024);
                 DateTime now = new DateTime(2026, 12, 13, 10, 30, 0, 123);
 
-                log.WriteAt(now, "启动", "程序启动 v1.0.1");
+                log.WriteAt(now, "启动", "程序启动 v" + AppInfo.Version);
                 log.WriteAt(now, "解锁", LogFormat.Unlock("短口令", "自动检测-多键并发", 5.4));
 
                 string todayFile = Path.Combine(dir, "CatPawLock-2026-12-13.log");
@@ -658,10 +650,18 @@ namespace CatPawLock.Tests
 
                 // Success path writes a JPEG file.
                 PhotoService okSvc = new PhotoService(new FakeCapture { Result = true }, dir, logger);
-                AssertTrue(okSvc.TryCaptureLockPhoto(), "capture success returns true");
+                string first = Guid.NewGuid().ToString("N");
+                AssertTrue(okSvc.TryCaptureLockPhoto(first), "capture success returns true");
                 string[] files = Directory.GetFiles(dir, "*.jpg");
                 AssertEqual(1, files.Length, "one evidence photo written");
                 AssertTrue(File.ReadAllBytes(files[0]).Length > 0, "photo has content");
+
+                AssertEqual(files[0], okSvc.FindPhotoForAssociation(first), "exact lock photo");
+                string second = Guid.NewGuid().ToString("N");
+                AssertTrue(okSvc.TryCaptureLockPhoto(second), "second capture");
+                AssertFalse(okSvc.FindPhotoForAssociation(second) == files[0], "separate photos");
+                okSvc.ClearAll();
+                AssertEqual(string.Empty, okSvc.FindPhotoForAssociation(first), "cleared photo");
 
                 // Retention prune (max files).
                 string pruneDir = Path.Combine(dir, "prune");

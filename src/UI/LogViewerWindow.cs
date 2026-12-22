@@ -19,6 +19,7 @@ namespace CatPawLock.UI
         private string[] _demoLines;
         private readonly TextBlock _logText;
         private readonly ScrollViewer _scroller;
+        public event Action ReturnedHome;
 
         public LogViewerWindow() : this(null)
         {
@@ -73,14 +74,13 @@ namespace CatPawLock.UI
 
             Grid headerGrid = new Grid();
             headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             StackPanel brand = new StackPanel();
             brand.Orientation = Orientation.Horizontal;
             brand.VerticalAlignment = VerticalAlignment.Center;
 
             TextBlock title = new TextBlock();
-            title.Text = "CatPawLock · 最近日志";
+            title.Text = "CatPawLock · 最近记录";
             title.FontFamily = Theme.MainFont;
             title.FontSize = 13.5;
             title.FontWeight = FontWeights.SemiBold;
@@ -89,7 +89,7 @@ namespace CatPawLock.UI
             brand.Children.Add(title);
 
             TextBlock privacy = new TextBlock();
-            privacy.Text = "  只读 · 不记录按键/口令";
+            privacy.Text = "  只在这台电脑保存";
             privacy.FontFamily = Theme.MainFont;
             privacy.FontSize = 10.5;
             privacy.Foreground = Theme.TextMuted;
@@ -99,15 +99,6 @@ namespace CatPawLock.UI
 
             Grid.SetColumn(brand, 0);
             headerGrid.Children.Add(brand);
-
-            Border closeBtn = CreateHeaderButton(Theme.CreateCloseIcon(12, Theme.TextSecondary), "关闭");
-            closeBtn.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
-            {
-                e.Handled = true;
-                Close();
-            };
-            Grid.SetColumn(closeBtn, 1);
-            headerGrid.Children.Add(closeBtn);
 
             header.Child = headerGrid;
             header.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
@@ -132,7 +123,7 @@ namespace CatPawLock.UI
             _logText.TextWrapping = TextWrapping.Wrap;
             _logText.LineHeight = 17;
             _scroller.Content = _logText;
-            root.Children.Add(_scroller);
+
 
             // Footer buttons
             Border footer = new Border();
@@ -144,17 +135,6 @@ namespace CatPawLock.UI
             buttons.Orientation = Orientation.Horizontal;
             buttons.HorizontalAlignment = HorizontalAlignment.Right;
 
-            WarmButton openFolderBtn = new WarmButton(
-                "打开日志文件夹",
-                Theme.SubtleFill,
-                Theme.AccentSoft,
-                Theme.AccentBorder,
-                Theme.TextPrimary);
-            openFolderBtn.Height = 34;
-            openFolderBtn.Margin = new Thickness(0, 0, 8, 0);
-            openFolderBtn.Clicked += delegate { OpenLogFolder(); };
-            buttons.Children.Add(openFolderBtn);
-
             WarmButton refreshBtn = new WarmButton(
                 "刷新",
                 Theme.Accent,
@@ -165,14 +145,27 @@ namespace CatPawLock.UI
             refreshBtn.Clicked += delegate { Refresh(); };
             buttons.Children.Add(refreshBtn);
 
+            WarmButton homeBtn = new WarmButton(
+                "返回首页",
+                Theme.SubtleFill,
+                Theme.AccentSoft,
+                Theme.AccentBorder,
+                Theme.TextPrimary);
+            homeBtn.Height = 34;
+            homeBtn.Margin = new Thickness(0, 0, 8, 0);
+            homeBtn.Clicked += delegate { Close(); };
+            buttons.Children.Insert(0, homeBtn);
+
             footer.Child = buttons;
             root.Children.Add(footer);
+            root.Children.Add(_scroller);
 
             shell.Child = root;
             outer.Child = shell;
             Content = outer;
 
             Loaded += delegate { Refresh(); };
+            Closed += delegate { if (ReturnedHome != null) ReturnedHome(); };
         }
 
         public void SetDemoLines(string[] lines)
@@ -185,7 +178,18 @@ namespace CatPawLock.UI
             string[] lines;
             if (_logger != null)
             {
-                lines = _logger.ReadRecentLines(300);
+                var messages = new System.Collections.Generic.List<string>();
+                foreach (string line in _logger.ReadRecentLines(300))
+                {
+                    if (line.Length < 28) continue;
+                    string category = line.Substring(24);
+                    string message = category.StartsWith("[锁定]") ? "已保护键盘！"
+                        : category.StartsWith("[解锁]") ? "已解除保护"
+                        : category.StartsWith("[启动]") ? "开始守护" : null;
+                    if (message != null) messages.Add(line.Substring(0, 16).Replace('T', ' ') + "　" + message);
+                }
+                messages.Reverse();
+                lines = messages.ToArray();
             }
             else
             {
@@ -194,7 +198,7 @@ namespace CatPawLock.UI
 
             if (lines == null || lines.Length == 0)
             {
-                _logText.Text = "（暂无日志。程序启动或发生锁定/解锁后，这里会显示最近记录。）";
+                _logText.Text = "（暂无记录。锁定或解锁后，这里会显示最近记录。）";
                 _logText.Foreground = Theme.TextMuted;
             }
             else
@@ -202,35 +206,8 @@ namespace CatPawLock.UI
                 _logText.Text = string.Join(Environment.NewLine, lines);
                 _logText.Foreground = Theme.TextPrimary;
             }
-            _scroller.ScrollToEnd();
+            _scroller.ScrollToTop();
         }
 
-        private void OpenLogFolder()
-        {
-            string dir = _logger != null ? _logger.DirectoryPath : LogService.DefaultDirectory;
-            try
-            {
-                Directory.CreateDirectory(dir);
-                System.Diagnostics.Process.Start("explorer.exe", "\"" + dir + "\"");
-            }
-            catch
-            {
-            }
-        }
-
-        private static Border CreateHeaderButton(UIElement icon, string tooltip)
-        {
-            Border btn = new Border();
-            btn.Width = 28;
-            btn.Height = 28;
-            btn.CornerRadius = new CornerRadius(8);
-            btn.Background = Brushes.Transparent;
-            btn.Cursor = Cursors.Hand;
-            btn.ToolTip = tooltip;
-            btn.Child = icon;
-            btn.MouseEnter += delegate { btn.Background = Theme.SubtleFill; };
-            btn.MouseLeave += delegate { btn.Background = Brushes.Transparent; };
-            return btn;
-        }
     }
 }

@@ -39,6 +39,11 @@ namespace CatPawLock.Core
         public const int HoldKeySecondsMax = 10;
         public const int HoldKeySecondsDefault = 4;
 
+        public int GetHoldTimeoutSeconds()
+        {
+            return SensitivityProfile.FromLevel(Sensitivity).HoldTimeoutSeconds;
+        }
+
         public AppSettings()
         {
             AutoDetectEnabled = true;
@@ -97,10 +102,10 @@ namespace CatPawLock.Core
                 AutoUnlockMinutes = 0;
             }
 
-            if (HoldKeySeconds < HoldKeySecondsMin || HoldKeySeconds > HoldKeySecondsMax)
-            {
-                HoldKeySeconds = HoldKeySecondsDefault;
-            }
+            // v1.1 folds the old independent hold-key switch and timer into sensitivity.
+            // Keep reading old fields so existing settings migrate without losing the file.
+            HoldKeyEnabled = AutoDetectEnabled;
+            HoldKeySeconds = GetHoldTimeoutSeconds();
 
             string todayStr = today.ToString("yyyy-MM-dd");
             if (!string.Equals(LastBlockedDate, todayStr, StringComparison.Ordinal))

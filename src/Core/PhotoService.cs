@@ -68,13 +68,20 @@ namespace CatPawLock.Core
         /// </summary>
         public bool TryCaptureLockPhoto()
         {
+            return TryCaptureLockPhoto(null);
+        }
+
+        public bool TryCaptureLockPhoto(string associationId)
+        {
             lock (_sync)
             {
                 try
                 {
                     EnsureDirectory();
                     DateTime now = DateTime.Now;
-                    string fileName = BuildTimestampedFileName(now);
+                    string fileName = string.IsNullOrWhiteSpace(associationId)
+                        ? BuildTimestampedFileName(now)
+                        : BuildAssociatedFileName(associationId, now);
                     string filePath = Path.Combine(_directory, fileName);
                     if (File.Exists(filePath))
                     {
@@ -87,7 +94,7 @@ namespace CatPawLock.Core
                     {
                         if (_logger != null)
                         {
-                            _logger.WritePhoto("已保存证据照片 " + fileName);
+                            _logger.WritePhoto("已保存照片 " + fileName);
                         }
                     }
                     else
@@ -196,6 +203,41 @@ namespace CatPawLock.Core
         public static string BuildTimestampedFileName(DateTime now)
         {
             return "CatPawLock-" + now.ToString("yyyyMMdd-HHmmss-fff") + ".jpg";
+        }
+
+        public static string BuildAssociatedFileName(string associationId, DateTime now)
+        {
+            return "CatPawLock-" + now.ToString("yyyyMMdd-HHmmss-fff") + "-" + Guid.ParseExact(associationId, "N").ToString("N") + ".jpg";
+        }
+
+        public string FindPhotoForAssociation(string associationId)
+        {
+            if (string.IsNullOrWhiteSpace(associationId) || !Directory.Exists(_directory))
+            {
+                return string.Empty;
+            }
+            try
+            {
+                Guid id;
+                string pattern;
+                if (Guid.TryParseExact(associationId, "N", out id))
+                    pattern = "CatPawLock-*-" + id.ToString("N") + ".jpg";
+                else
+                {
+                    DateTime legacy;
+                    if (!DateTime.TryParseExact(associationId, "yyyyMMdd-HHmmss-fff",
+                        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out legacy))
+                        return string.Empty;
+                    pattern = "CatPawLock-" + associationId + "-*.jpg";
+                }
+                string[] files = Directory.GetFiles(_directory, pattern, SearchOption.TopDirectoryOnly);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                return files.Length == 0 ? string.Empty : files[files.Length - 1];
+            }
+            catch
+            {
+                return string.Empty;
+            }
         }
 
         private static long SafeLength(string path)

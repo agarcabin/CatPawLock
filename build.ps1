@@ -7,7 +7,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $Root = $PSScriptRoot
-$NetDir = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+$NetDir = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
 $Csc = Join-Path $NetDir "csc.exe"
 $WpfDir = Join-Path $NetDir "WPF"
 
@@ -56,6 +56,8 @@ if ($LASTEXITCODE -ne 0) {
 $ExeInfo = Get-Item $OutExe
 $SizeKb = [Math]::Round($ExeInfo.Length / 1KB, 1)
 Write-Host ("Built successfully: {0} ({1} KB)" -f $OutExe, $SizeKb)
+$signature = Get-AuthenticodeSignature -FilePath $OutExe
+Write-Host ("Authenticode status: {0} (no certificate is bundled by this local build)" -f $signature.Status)
 
 # 3. Optional: compile and run automated unit tests
 if ($Test) {
@@ -81,7 +83,13 @@ if ($Test) {
         throw "Unit tests build failed (exit=$LASTEXITCODE)"
     }
 
-    & $TestExe
+    $previousTemp = $env:CATPAW_TEST_TEMP
+    try {
+        $env:CATPAW_TEST_TEMP = $ObjDir
+        & $TestExe
+    } finally {
+        $env:CATPAW_TEST_TEMP = $previousTemp
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Unit tests failed (exit=$LASTEXITCODE)"
     }
@@ -93,12 +101,13 @@ if ($ScreenshotDemo) {
     Write-Host "Running UI screenshot demo & geometry audit ..."
     $ShotDir = Join-Path $Root "docs\screenshots"
     New-Item -ItemType Directory -Force -Path $ShotDir | Out-Null
-    $proc = Start-Process -FilePath $OutExe -ArgumentList @("--screenshot-demo", $ShotDir) -Wait -PassThru
+    & $OutExe --screenshot-demo $ShotDir | Out-Null
+    $demoExit = $LASTEXITCODE
     $AuditFile = Join-Path $ShotDir "layout-audit.txt"
     if (Test-Path $AuditFile) {
         Get-Content $AuditFile -Encoding UTF8 | ForEach-Object { Write-Host "  $_" }
     }
-    if ($proc.ExitCode -ne 0) {
-        throw "UI screenshot demo / geometry audit failed (exit=$($proc.ExitCode))"
+    if ($demoExit -ne 0) {
+        throw "UI screenshot demo / geometry audit failed (exit=$($demoExit))"
     }
 }

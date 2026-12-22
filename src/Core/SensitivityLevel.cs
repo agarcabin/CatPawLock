@@ -20,6 +20,7 @@ namespace CatPawLock.Core
         public double MaxCompactSpanDiameter { get; private set; }
         public int BurstWindowMs { get; private set; }
         public int BurstAdjacentThreshold { get; private set; }
+        public int HoldTimeoutSeconds { get; private set; }
 
         private SensitivityProfile(
             SensitivityLevel level,
@@ -30,7 +31,8 @@ namespace CatPawLock.Core
             bool requireCompactSpanForAnyThreshold,
             double maxCompactSpanDiameter,
             int burstWindowMs,
-            int burstAdjacentThreshold)
+            int burstAdjacentThreshold,
+            int holdTimeoutSeconds)
         {
             Level = level;
             DisplayName = displayName;
@@ -41,6 +43,7 @@ namespace CatPawLock.Core
             MaxCompactSpanDiameter = maxCompactSpanDiameter;
             BurstWindowMs = burstWindowMs;
             BurstAdjacentThreshold = burstAdjacentThreshold;
+            HoldTimeoutSeconds = holdTimeoutSeconds;
         }
 
         public static SensitivityProfile FromLevel(SensitivityLevel level)
@@ -57,7 +60,8 @@ namespace CatPawLock.Core
                         false,
                         0.0,
                         200,
-                        5);
+                        5,
+                        6);
 
                 case SensitivityLevel.Sensitive:
                     return new SensitivityProfile(
@@ -69,7 +73,8 @@ namespace CatPawLock.Core
                         true,
                         4.2,
                         320,
-                        3);
+                        3,
+                        2);
 
                 case SensitivityLevel.Standard:
                 default:
@@ -82,6 +87,7 @@ namespace CatPawLock.Core
                         false,
                         0.0,
                         250,
+                        4,
                         4);
             }
         }

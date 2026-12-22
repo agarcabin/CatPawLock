@@ -8,7 +8,7 @@ namespace CatPawLock.Core
     public static class AppInfo
     {
         public const string ProductName = "CatPawLock";
-        public const string Version = "1.0.1";
+        public const string Version = "1.1.0";
 
         public static string Title
         {
